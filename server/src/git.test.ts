@@ -189,3 +189,13 @@ test('commitAll: không commit log do hook ghi vào .claude/logs', async () => {
   assert.equal(await g.commitAll(path, 'task #9'), true)
   assert.equal(await ok(path, ['show', '--name-only', '--format=', 'HEAD']), 'real.txt')
 })
+
+test('commitAll: repo đã ignore .claude/logs/ trong .gitignore vẫn commit được (git không báo "paths are ignored")', async () => {
+  const { path } = await g.createWorktree(project, 10)
+  writeFileSync(join(path, '.gitignore'), '.claude/logs/\n')
+  mkdirSync(join(path, '.claude', 'logs'), { recursive: true })
+  writeFileSync(join(path, '.claude', 'logs', 'token-usage.md'), '# log\n')
+  writeFileSync(join(path, 'app.txt'), 'x\n')
+  assert.equal(await g.commitAll(path, 'task #10'), true)
+  assert.deepEqual((await ok(path, ['show', '--name-only', '--format=', 'HEAD'])).split('\n').sort(), ['.gitignore', 'app.txt'])
+})

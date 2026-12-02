@@ -195,7 +195,11 @@ export async function resetWorktree(project: Pick<Project, 'id' | 'repoPath' | '
 export const TOOL_NOISE_DIRS = ['.claude/logs/']
 
 export async function commitAll(worktreePath: string, message: string): Promise<boolean> {
-  const add = await git(worktreePath, ['add', '-A', '--', '.', ...TOOL_NOISE_DIRS.map((d) => `:(exclude)${d}`)])
+  // Thư mục đã bị .gitignore bỏ qua thì không cần (và không được) loại trừ: git báo "paths are ignored" và trả mã lỗi
+  // khi pathspec nhắc tới thư mục bị ignore.
+  const excludes: string[] = []
+  for (const d of TOOL_NOISE_DIRS) if ((await git(worktreePath, ['check-ignore', '-q', d])).code !== 0) excludes.push(`:(exclude)${d}`)
+  const add = await git(worktreePath, ['add', '-A', '--', '.', ...excludes])
   if (add.code !== 0) throw new Error(`git add thất bại: ${errText(add)}`)
   const diff = await git(worktreePath, ['diff', '--cached', '--quiet'])
   if (diff.code === 0) return false
