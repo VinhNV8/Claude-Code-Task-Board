@@ -15,6 +15,7 @@ import type {
   Goal,
   GoalPlan,
   GoalProposal,
+  GoalBranchInfo,
   GoalPlanDoc,
   MergeCheck,
   LogEvent,
@@ -619,7 +620,8 @@ export const approveGoalPlan = async (_goalId: number, _body: { plan?: GoalPlanD
 }
 export const feedbackGoalPlan = async (_goalId: number, _feedback: string) => goalsUnavailable()
 export const cancelGoal = async (_goalId: number) => goalsUnavailable()
-export const acceptGoal = async (_goalId: number) => goalsUnavailable()
+export const acceptGoal = async (_goalId: number, _merge = true) => goalsUnavailable()
+export const fetchGoalBranch = async (_goalId: number): Promise<GoalBranchInfo | null> => null
 export const approveGoalProposal = async (_id: number, _body: { run: boolean; confirmAuto?: boolean }): Promise<{ proposal: GoalProposal; tasks: Task[]; goal: Goal }> => {
   throw new Error('Mục tiêu cần backend thật')
 }

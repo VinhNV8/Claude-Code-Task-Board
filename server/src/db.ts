@@ -351,6 +351,7 @@ CREATE INDEX IF NOT EXISTS idx_goal_proposals_goal ON goal_proposals(goal_id);
     ['plan_code', 'TEXT'],
     ['covers', 'TEXT'],
     ['parent_task_id', 'INTEGER'],
+    ['goal_merge_retried', 'INTEGER NOT NULL DEFAULT 0'],
   ] as const)
     if (!cols.some((c) => c.name === col)) db.exec(`ALTER TABLE tasks ADD COLUMN ${col} ${type}`)
   // P12-05 (FR-160, FR-162): tạm dừng Mục tiêu
@@ -359,6 +360,7 @@ CREATE INDEX IF NOT EXISTS idx_goal_proposals_goal ON goal_proposals(goal_id);
     ['paused_by', 'TEXT'],
     ['paused_from', 'TEXT'],
     ['resumed_at', 'INTEGER'],
+    ['branch', 'TEXT'],
   ] as const)
     if (!gcols.some((c) => c.name === col)) db.exec(`ALTER TABLE goals ADD COLUMN ${col} ${type}`)
   db.exec('CREATE INDEX IF NOT EXISTS idx_tasks_goal ON tasks(goal_id)')
@@ -444,6 +446,7 @@ const toTask = (r: Row): Task => ({
   planCode: (r.plan_code as string | null) || undefined,
   covers: optList(r.covers ? (JSON.parse(r.covers as string) as string[]) : []),
   parentTaskId: (r.parent_task_id as number | null) ?? undefined,
+  goalMergeRetried: r.goal_merge_retried ? true : undefined,
 })
 
 const optList = <T,>(l: T[]) => (l.length ? l : undefined)
@@ -601,10 +604,11 @@ const TASK_COLS: Record<string, string> = {
   planCode: 'plan_code',
   covers: 'covers',
   parentTaskId: 'parent_task_id',
+  goalMergeRetried: 'goal_merge_retried',
 }
 
 /** Cột NOT NULL kiểu cờ: `null`/`false` lưu thành 0. */
-const FLAG_COLS = new Set(['resumeNext'])
+const FLAG_COLS = new Set(['resumeNext', 'goalMergeRetried'])
 
 export const tasks = {
   all: () => (db.prepare('SELECT * FROM tasks').all() as Row[]).map(toTask),
@@ -701,6 +705,7 @@ const toGoal = (r: Row): Goal => ({
   pausedBy: r.paused_by === 'user' || r.paused_by === 'fuse' || r.paused_by === 'engine' ? r.paused_by : undefined,
   pausedFrom: (r.paused_from as GoalStatus | null) || undefined,
   resumedAt: opt(r.resumed_at),
+  branch: (r.branch as string | null) || undefined,
   createdAt: r.created_at as number,
   updatedAt: r.updated_at as number,
 })
@@ -719,6 +724,7 @@ const GOAL_COLS: Record<string, string> = {
   pausedBy: 'paused_by',
   pausedFrom: 'paused_from',
   resumedAt: 'resumed_at',
+  branch: 'branch',
 }
 
 export const goals = {

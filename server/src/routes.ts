@@ -52,6 +52,7 @@ import {
   engineState,
   feedbackGoalPlan,
   getGoal,
+  goalBranchInfo,
   pauseGoal,
   proposeTasks,
   rejectProposal,
@@ -59,6 +60,7 @@ import {
   startEngine,
   stopEngine,
   watchGoals,
+  type AcceptBody,
   type GoalBody,
   type PlanBody,
   type ProposalDecisionBody,
@@ -175,7 +177,8 @@ export async function routes(app: FastifyInstance) {
     feedbackGoalPlan(Number(req.params.id), req.body?.feedback),
   )
   app.post<{ Params: { id: string } }>('/api/goals/:id/cancel', async (req) => cancelGoal(Number(req.params.id)))
-  app.post<{ Params: { id: string } }>('/api/goals/:id/accept', async (req) => acceptGoal(Number(req.params.id)))
+  app.post<{ Params: { id: string }; Body: AcceptBody }>('/api/goals/:id/accept', async (req) => acceptGoal(Number(req.params.id), req.body))
+  app.get<{ Params: { id: string } }>('/api/goals/:id/branch', async (req) => ({ branch: await goalBranchInfo(Number(req.params.id)) }))
   // FR-160, FR-162: tạm dừng / tiếp tục Mục tiêu, Dừng engine
   app.post<{ Params: { id: string } }>('/api/goals/:id/pause', async (req) => pauseGoal(Number(req.params.id), 'user'))
   app.post<{ Params: { id: string }; Body: ResumeBody }>('/api/goals/:id/resume', async (req) => resumeGoal(Number(req.params.id), req.body))

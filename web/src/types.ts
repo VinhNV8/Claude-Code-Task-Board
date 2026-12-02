@@ -234,6 +234,8 @@ export interface Task {
   covers?: string[]
   /** FR-126: task đã đề xuất ra task này qua `propose_tasks`. */
   parentTaskId?: number
+  /** FR-131: đã tự chạy lại một lần vì merge vào nhánh Mục tiêu bị conflict */
+  goalMergeRetried?: boolean
 }
 
 // ------------------------------------------------------------ Mục tiêu (SPEC-ENGINE P11)
@@ -269,6 +271,11 @@ export interface Goal {
   pausedFrom?: GoalStatus
   /** Lần Tiếp tục gần nhất: cầu chì "lỗi liên tiếp" chỉ đếm task kết thúc sau mốc này */
   resumedAt?: number
+  /**
+   * FR-131: nhánh `goal/<id>` gom output của Mục tiêu (project chế độ worktree). Task worker làm trên nhánh rẽ từ đây,
+   * Approve thì merge vào đây. Không có: task làm như thường (chế độ Ghi thẳng).
+   */
+  branch?: string
   createdAt: number
   updatedAt: number
 }
@@ -312,6 +319,20 @@ export interface GoalPlan {
   approved?: GoalPlanDoc
   createdAt: number
   approvedAt?: number
+}
+
+/** FR-131, FR-137: nhánh Mục tiêu so với nhánh chính (để nghiệm thu). */
+export interface GoalBranchInfo {
+  branch: string
+  mainBranch: string
+  /** Nhánh còn tồn tại */
+  exists: boolean
+  /** Số commit nhánh Mục tiêu đi trước nhánh chính */
+  ahead: number
+  files: string[]
+  /** Repo chính sẵn sàng nhận merge (đúng nhánh chính, không có file chưa commit trùng) */
+  ready: boolean
+  warning?: string
 }
 
 /** FR-126: task do agent đề xuất trong lúc chạy (tool MCP `propose_tasks`), chờ người duyệt. */

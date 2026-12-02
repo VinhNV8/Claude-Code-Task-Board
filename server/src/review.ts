@@ -4,12 +4,12 @@
 // - Merge (tuỳ chọn, chỉ mode worktree): chấp nhận + merge nhánh task vào nhánh chính.
 // Mỗi project chỉ một thao tác review chạy tại một thời điểm.
 import { broadcast } from './bus.ts'
-import { projects, reviews, runs, tasks } from './db.ts'
-import { branchChangedFiles, git, mainRepoStatus, mergeBranch, removeWorktree, taskBranch } from './git.ts'
+import { goals, projects, reviews, runs, tasks } from './db.ts'
+import { branchChangedFiles, git, mainRepoStatus, mergeBranch, mergeIntoGoal, removeWorktree, resetWorktree, taskBranch } from './git.ts'
 import { isTesting, stopTests } from './testRunner.ts'
 import { MIN_FEEDBACK, REJECT_REASON } from '../../web/src/lib/review.ts'
 import { formatReviewFeedback, parseComments } from '../../web/src/lib/reviewComments.ts'
-import type { MergeCheck, Project, ReviewAction, ReviewComment, Task } from './types.ts'
+import type { Goal, MergeCheck, Project, ReviewAction, ReviewComment, Task } from './types.ts'
 import { isHandedOff, LOCKED_MESSAGE } from './handoff.ts'
 import { awaitingPlanApproval, EXECUTE_FEEDBACK, MAX_PLAN_LENGTH, replanPrompt } from '../../web/src/lib/planMode.ts'
 
@@ -90,6 +90,67 @@ export function conflictWarning(conflicts: string[], mainBranch: string) {
 
 export const mergeMessage = (task: Pick<Task, 'id' | 'title'>) => `Merge task #${task.id}: ${task.title}`
 
+// ---------------------------------------------------------------- nhánh Mục tiêu (SPEC-ENGINE FR-131)
+
+/** goals.ts đăng ký: task vẫn conflict sau khi đã chạy lại → Mục tiêu cần người. */
+export const reviewHooks = {
+  goalNeedsHuman: (_goalId: number, _reason: string): void => {},
+}
+
+/** Mục tiêu có nhánh riêng mà task worker thuộc về (Approve sẽ merge vào nhánh đó). */
+export function goalWithBranch(task: Pick<Task, 'goalId' | 'goalRole' | 'baseRef'>): (Goal & { branch: string }) | undefined {
+  if (!task.goalId || task.goalRole !== 'worker' || task.baseRef) return undefined
+  const g = goals.get(task.goalId)
+  return g?.branch ? (g as Goal & { branch: string }) : undefined
+}
+
+/**
+ * Approve task của Mục tiêu: merge nhánh task vào `goal/<id>` (worktree của Mục tiêu, repo chính không bị đụng).
+ * Conflict lần đầu: tự chạy lại task một lần trên bản mới nhất của `goal/<id>`. Lần hai: giữ Review, Mục tiêu cần người.
+ */
+async function approveIntoGoal(task: Task, project: Project, goal: Goal & { branch: string }) {
+  const branch = taskBranch(task.id)
+  if (!(await branchHasChanges(project.repoPath, branch, goal.branch))) return finishApproved(task, project)
+  const m = await mergeIntoGoal(project, goal.id, branch, mergeMessage(task))
+  if (m.ok) return finishApproved(task, project)
+  if (!m.conflicts.length) {
+    const warning = `Merge nhánh "${branch}" vào "${goal.branch}" thất bại: ${m.error}`
+    patchTask(task.id, { reviewWarning: warning })
+    throw new ReviewError(500, warning)
+  }
+  const files = listFiles(m.conflicts)
+  if (!task.goalMergeRetried) {
+    let wt
+    try {
+      wt = await resetWorktree(project, task.id)
+    } catch (e) {
+      blocked(task.id, `Merge vào "${goal.branch}" bị conflict ở ${files}, và không đưa được worktree về "${goal.branch}": ${(e as Error).message}`)
+    }
+    if (isTesting(task.id)) await stopTests(task.id, 'Task được chạy lại vì conflict.')
+    const review = recordReview({ taskId: task.id, action: 'request_changes', feedback: `Tự chạy lại: merge vào ${goal.branch} bị conflict ở ${files}` })
+    const queued = patchTask(task.id, {
+      status: 'queued',
+      branch: wt.branch,
+      worktreePath: wt.path,
+      sessionId: null,
+      goalMergeRetried: true,
+      reviewWarning: `Merge vào "${goal.branch}" bị conflict ở ${files}. Đã tự chạy lại task một lần trên bản mới nhất của "${goal.branch}".`,
+      pendingFeedback: null,
+      resumeNext: null,
+      notBefore: null,
+      failReason: null,
+      rateLimitRetries: 0,
+    })!
+    return { task: queued, review }
+  }
+  reviewHooks.goalNeedsHuman(goal.id, `Task #${task.id} vẫn conflict khi merge vào ${goal.branch} sau khi đã chạy lại`)
+  blocked(
+    task.id,
+    `Merge vào "${goal.branch}" vẫn bị conflict ở ${files} sau khi đã chạy lại. Đã huỷ merge, nhánh Mục tiêu giữ nguyên. ` +
+      'Hãy yêu cầu agent sửa trên nhánh task, hoặc tự xử lý conflict rồi duyệt lại.',
+  )
+}
+
 // ---------------------------------------------------------------- approve
 
 function patchTask(id: number, patch: Parameters<typeof tasks.patch>[1]) {
@@ -126,6 +187,8 @@ export async function approveTask(taskId: number): Promise<{ task: Task; review:
       const done = patchTask(task.id, { status: 'done', reviewWarning: null })!
       return { task: done, review }
     }
+    const goal = goalWithBranch(task)
+    if (goal) return approveIntoGoal(task, project, goal)
     await removeWorktree(project, task.id, { keepBranch: true })
     // Nhánh chỉ còn ý nghĩa khi có commit chưa vào nhánh chính
     const keep = await branchHasChanges(project.repoPath, taskBranch(task.id), project.mainBranch).catch(() => true)
@@ -205,6 +268,8 @@ async function mergeLocked(taskId: number) {
   // Đọc lại trong khoá: lệnh trước có thể vừa đổi trạng thái task
   const { task, project } = reviewable(taskId)
   if (task.baseRef) throw new ReviewError(409, 'Task giao output thẳng vào thư mục project, không có nhánh để merge')
+  const goal = goalWithBranch(task)
+  if (goal) return approveIntoGoal(task, project, goal)
 
   const branch = taskBranch(taskId)
   const repo = project.repoPath
@@ -257,6 +322,12 @@ export async function checkMerge(taskId: number): Promise<MergeCheck> {
   const project = projects.get(task.projectId)
   if (!project) throw new ReviewError(404, `Không tìm thấy project của task #${taskId}`)
   const branch = taskBranch(taskId)
+  // Task của Mục tiêu: merge vào worktree riêng của `goal/<id>`, repo chính không cần chuẩn bị gì
+  const goal = goalWithBranch(task)
+  if (goal) {
+    const hasChanges = await branchHasChanges(project.repoPath, branch, goal.branch).catch(() => true)
+    return { mainBranch: goal.branch, currentBranch: goal.branch, dirty: [], overlap: [], staged: [], checkedAt: Date.now(), hasChanges, ready: true }
+  }
   const base = { mainBranch: project.mainBranch, currentBranch: '', dirty: [], overlap: [], staged: [], checkedAt: Date.now() }
   try {
     if (!(await branchHasChanges(project.repoPath, branch, project.mainBranch))) return { ...base, hasChanges: false, ready: true }

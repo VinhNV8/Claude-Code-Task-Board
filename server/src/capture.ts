@@ -1,6 +1,6 @@
 // Review flow (PLAN 2.1, 2.2): chuẩn bị worktree trước khi chạy và chụp thay đổi sau khi run thành công.
 import { existsSync } from 'node:fs'
-import { commitAll, commitsAhead, createWorktree, snapshotDiff, snapshotTree } from './git.ts'
+import { commitAll, commitsAhead, createWorktree, snapshotDiff, snapshotTree, taskBase } from './git.ts'
 import { attributeDiff } from './attribution.ts'
 import { tasks } from './db.ts'
 import type { Project, Task } from './types.ts'
@@ -80,5 +80,5 @@ export async function captureChanges(
     return { hasChanges: own.length > 0, headRef }
   }
   const committed = await commitAll(task.worktreePath, commitMessage(task, runNo))
-  return { hasChanges: committed || (await commitsAhead(task.worktreePath, project.mainBranch)) > 0 }
+  return { hasChanges: committed || (await commitsAhead(task.worktreePath, taskBase(project, task.id))) > 0 }
 }

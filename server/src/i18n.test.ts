@@ -45,6 +45,7 @@ const TRANSLATED = [
   'components/GoalPlanEditor.tsx',
   'components/GoalProposals.tsx',
   'components/EngineControl.tsx',
+  'components/GoalAcceptModal.tsx',
   'pages/Goals.tsx',
   'pages/GoalDetail.tsx',
   'lib/timeline.ts',

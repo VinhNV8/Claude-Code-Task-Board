@@ -431,4 +431,17 @@ Làm trước phần còn lại của P12 vì ở L1 task worker đã tự chạ
 
 **API mới:** `POST /api/goals/:id/pause | resume` (resume nhận `budgetUsd`), `GET /api/engine`, `POST /api/engine/stop | start`. WebSocket `engine`. `/api/state` có `engine`. Dữ liệu: cột `paused_by`, `paused_from`, `resumed_at` của `goals`; trạng thái engine lưu ở khoá `engine_stopped_at`.
 
+### P12-02 bản 1 (2026-12-02): nhánh Mục tiêu (FR-131)
+
+| Hạng mục | Trạng thái | Ghi chú |
+|---|---|---|
+| Nhánh `goal/<id>` | ✅ | Tạo từ nhánh chính khi duyệt kế hoạch, chỉ với project chế độ worktree (mode Ghi thẳng giữ như cũ, đúng D4 cho L0/L1). Có worktree riêng `data/worktrees/<project>/goal-<id>` để merge, repo chính của người dùng không bị checkout hay merge |
+| Task worker rẽ từ `goal/<id>` | ✅ | Tạo worktree, Retry, đếm commit, diff đều so với `goal/<id>` (`taskBase` trong `git.ts`). Task chờ task khác chạy khi task kia đã merge, nên thấy code của nó |
+| Approve → merge vào `goal/<id>` | ✅ | Cả "Approve" và "Approve & Merge" của task Mục tiêu đều merge vào nhánh Mục tiêu. Kiểm tra trước (`merge-check`) báo nhánh đích là `goal/<id>` |
+| Conflict | ✅ | Lần đầu: tự chạy lại task một lần (phiên mới) trên bản mới nhất của `goal/<id>`, ghi lý do vào lịch sử review. Lần hai: task giữ Review kèm cảnh báo, Mục tiêu sang *Cần người*; xử lý xong task đó thì Mục tiêu chạy tiếp |
+| Nghiệm thu (FR-137 bản đầu) | ✅ | Hộp thoại hiện số commit, file thay đổi, repo chính có merge được không. **Nghiệm thu và merge**: merge `goal/<id>` vào nhánh chính (cùng điều kiện an toàn như merge task: đúng nhánh, không có file chưa commit trùng), rồi xoá nhánh. **Nghiệm thu, giữ nhánh**: để tự merge hoặc mở PR. Chưa có Evaluator và tổng diff chi tiết (P12-04) |
+| Huỷ | ✅ | Giữ nhánh `goal/<id>`, chỉ bỏ worktree |
+
+**API:** `GET /api/goals/:id/branch`, `POST /api/goals/:id/accept` nhận `merge`. **Dữ liệu:** cột `branch` của `goals`, `goal_merge_retried` của `tasks`. **Test:** `server/src/goalBranch.test.ts` (repo git thật: tạo nhánh, merge, task sau thấy code task trước, conflict hai lần, nghiệm thu có và không merge).
+
 **Chưa kiểm chứng với Claude thật:** độ ổn định của JSON do Planner trả về (spike E-S1); agent có thật sự gọi `propose_tasks` đúng lúc và CLI có cho gọi tool MCP trong `--allowedTools` mà không hỏi quyền không (spike E-S2). Nên chạy thử 3–5 Mục tiêu thật trước khi làm P12.

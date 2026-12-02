@@ -8,7 +8,8 @@ import { engineStoppedAt, isEngineStopped, setEngineStopped } from './engine.ts'
 import { sendTelegram, type TelegramConfig } from './telegram.ts'
 import { HttpError } from './httpError.ts'
 import { importTasks } from './taskImport.ts'
-import { approveTask, rejectTask, requestChanges } from './review.ts'
+import { approveTask, mergeReadiness, rejectTask, requestChanges, reviewHooks, withLock } from './review.ts'
+import { branchAhead, branchChangedFiles, ensureGoalBranch, goalBranchName, mainRepoStatus, mergeBranch, removeGoalWorktree } from './git.ts'
 import { hasSlot, pump, startRun, stopTask, updateTask } from './runner.ts'
 import { normalizeModel } from './model.ts'
 import {
@@ -30,7 +31,7 @@ import {
   proposalToRows,
   uncoveredCriteria,
 } from '../../web/src/lib/goal.ts'
-import type { Goal, GoalPausedBy, GoalPlan, GoalPlanDoc, GoalProposal, GoalStatus, Task } from './types.ts'
+import type { Goal, GoalBranchInfo, GoalPausedBy, GoalPlan, GoalPlanDoc, GoalProposal, GoalStatus, Task } from './types.ts'
 
 const DEFAULT_PLANNER_MODEL = 'opus' // SPEC-ENGINE Q7
 
@@ -235,7 +236,10 @@ function onTask(task: Task) {
     }
     return
   }
-  const next = nextGoalStatus(goal, tasks.byGoal(goal.id))
+  const goalTasks = tasks.byGoal(goal.id)
+  // Cần người vì task (conflict khi merge): task được xử lý (duyệt, bỏ, chạy lại xong) thì Mục tiêu chạy tiếp
+  const base = goal.status === 'needs_human' && goalTasks.some((t) => t.goalRole === 'worker') && task.status !== 'review' && task.status !== 'running' ? { ...goal, status: 'running' as const } : goal
+  const next = nextGoalStatus(base, goalTasks)
   if (next !== goal.status) setStatus(goal.id, next)
   checkFuse(goal.id)
 }
@@ -244,6 +248,7 @@ let watching = false
 export function watchGoals() {
   if (watching) return
   watching = true
+  reviewHooks.goalNeedsHuman = (goalId, reason) => void setStatus(goalId, 'needs_human', reason)
   bus.on('message', (m: ServerMessage) => {
     if (m.type === 'task') onTask(m.task)
     // Chi phí của run được ghi khi run kết thúc
@@ -287,6 +292,7 @@ export async function approveGoalPlan(goalId: number, body: PlanBody | undefined
   const criteria = goalCriteria(goal, doc)
   const errors = checkPlan(doc, criteria, goal.maxTasks)
   if (errors.length) throw new HttpError(400, `Bản kế hoạch còn ${errors.length} lỗi: ${errors[0]}`, 'PLAN_INVALID')
+  await prepareGoalBranch(goal)
   const byLine = new Map(doc.tasks.map((t, i) => [i + 2, t]))
   const result = importTasks(
     {
@@ -351,13 +357,75 @@ export async function cancelGoal(goalId: number) {
   for (const p of goalPlans.byGoal(goal.id)) if (p.status === 'draft') sendPlan(p)
   for (const p of goalProposals.byGoal(goal.id))
     if (p.status === 'pending') sendProposal(goalProposals.decide(p.id, { status: 'rejected', rejectReason: 'Mục tiêu đã huỷ' }))
+  // FR-127: giữ nhánh goal/<id> để người dùng xem lại, chỉ bỏ worktree
+  const project = projects.get(goal.projectId)
+  if (goal.branch && project) await removeGoalWorktree(project, goal.id).catch((e) => console.error(`[goal] G${goal.id}: ${(e as Error).message}`))
   return goals.get(goal.id)!
 }
 
-export function acceptGoal(goalId: number) {
+export interface AcceptBody {
+  /** true: merge `goal/<id>` vào nhánh chính rồi xoá nhánh. false: giữ nhánh để tự merge/PR. Mặc định true. */
+  merge?: unknown
+}
+
+/** FR-137 (bản đầu): nghiệm thu, kèm merge nhánh Mục tiêu vào nhánh chính hoặc giữ nhánh lại. */
+export async function acceptGoal(goalId: number, body?: AcceptBody): Promise<Goal> {
   const goal = getGoal(goalId)
   if (goal.status !== 'awaiting_acceptance') throw new HttpError(409, `Mục tiêu G${goal.id} chưa xong hết task, chưa nghiệm thu được`)
+  const project = projects.get(goal.projectId)
+  if (goal.branch && project) {
+    const merge = body?.merge !== false
+    await withLock(project.id, async () => {
+      const ahead = await branchAhead(project.repoPath, goal.branch!, project.mainBranch)
+      if (merge && ahead > 0) {
+        const [st, files] = await Promise.all([mainRepoStatus(project), branchChangedFiles(project.repoPath, goal.branch!, project.mainBranch)])
+        const r = mergeReadiness(st, project.mainBranch, files)
+        if (!r.ready) throw new HttpError(409, r.warning ?? 'Repo chính chưa sẵn sàng để merge', 'MERGE_NOT_READY')
+        const m = await mergeBranch(project.repoPath, goal.branch!, `Merge Mục tiêu G${goal.id}: ${goal.title}`)
+        if (!m.ok)
+          throw new HttpError(
+            409,
+            m.conflicts.length
+              ? `Merge "${goal.branch}" vào "${project.mainBranch}" bị conflict ở ${m.conflicts.length} file: ${m.conflicts.slice(0, 5).join(', ')}. Đã huỷ merge, repo chính giữ nguyên.`
+              : `Merge "${goal.branch}" thất bại: ${m.error}`,
+            'MERGE_CONFLICT',
+          )
+      }
+      // Đã merge (hoặc nhánh không có gì mới): xoá nhánh. Không merge: giữ nhánh để tự merge/PR.
+      await removeGoalWorktree(project, goal.id, { deleteBranch: merge || ahead <= 0 })
+    })
+    if (merge || (await branchAhead(project.repoPath, goal.branch, project.mainBranch)) < 0) goals.patch(goal.id, { branch: null })
+  }
   return setStatus(goal.id, 'done')!
+}
+
+/** Tạo nhánh `goal/<id>` khi project giao output qua nhánh (worktree). Mode Ghi thẳng thì không có nhánh. */
+export async function prepareGoalBranch(goal: Goal) {
+  const project = projects.get(goal.projectId)
+  if (!project || project.deliveryMode === 'direct' || goal.branch) return
+  try {
+    const wt = await ensureGoalBranch(project, goal.id)
+    sendGoal(goals.patch(goal.id, { branch: wt.branch }))
+  } catch (e) {
+    throw new HttpError(500, `Không tạo được nhánh ${goalBranchName(goal.id)}: ${(e as Error).message}`)
+  }
+}
+
+/** Nhánh Mục tiêu so với nhánh chính: số commit, file thay đổi, repo chính có merge được không. */
+export async function goalBranchInfo(goalId: number): Promise<GoalBranchInfo | null> {
+  const goal = getGoal(goalId)
+  const project = projects.get(goal.projectId)
+  if (!goal.branch || !project) return null
+  const base: GoalBranchInfo = { branch: goal.branch, mainBranch: project.mainBranch, exists: false, ahead: 0, files: [], ready: false }
+  try {
+    const ahead = await branchAhead(project.repoPath, goal.branch, project.mainBranch)
+    if (ahead < 0) return { ...base, warning: `Nhánh "${goal.branch}" không còn trong repo` }
+    const files = ahead > 0 ? await branchChangedFiles(project.repoPath, goal.branch, project.mainBranch) : []
+    const r = mergeReadiness(await mainRepoStatus(project), project.mainBranch, files)
+    return { ...base, exists: true, ahead, files, ready: r.ready, warning: r.warning }
+  } catch (e) {
+    return { ...base, warning: `Không đọc được repo (${project.repoPath}): ${(e as Error).message}` }
+  }
 }
 
 // ---------------------------------------------------------------- đề xuất task từ agent (FR-126)

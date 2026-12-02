@@ -1,11 +1,12 @@
 // Chi tiết Mục tiêu (SPEC-ENGINE FR-123, FR-125): kế hoạch (duyệt hoặc đã duyệt), tiến trình (Gantt), tiêu chí, ý tưởng.
 import { useMemo, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { BadgeCheck, ChevronRight, FileText, FolderGit2, GanttChart, KanbanSquare, ListChecks, ListTree, Loader2, Pause, Play, Target, XCircle } from 'lucide-react'
+import { BadgeCheck, ChevronRight, FileText, FolderGit2, GanttChart, GitBranch, KanbanSquare, ListChecks, ListTree, Loader2, Pause, Play, Target, XCircle } from 'lucide-react'
 import { acceptGoal, cancelGoal, pauseGoal, resumeGoal, toast, useStore } from '../store/store'
 import { Button, ConfirmDialog, EmptyState, Field, Modal, StatusGlyph, inputCls } from '../components/ui'
 import { GoalStatusBadge, goalCost, money, pendingProposals } from '../components/GoalBits'
 import { GoalProposals } from '../components/GoalProposals'
+import { GoalAcceptModal } from '../components/GoalAcceptModal'
 import { GoalPlanEditor } from '../components/GoalPlanEditor'
 import { TimelineView } from '../components/TimelineView'
 import { Markdown } from '../components/Markdown'
@@ -23,6 +24,7 @@ export function GoalDetail() {
   const goal = s.goals.find((g) => g.id === Number(id))
   const [tabState, setTab] = useState<Tab | null>(null)
   const [confirmCancel, setConfirmCancel] = useState(false)
+  const [acceptOpen, setAcceptOpen] = useState(false)
   /** Tiếp tục bị chặn bởi cầu chì: hỏi budget mới */
   const [fuseMsg, setFuseMsg] = useState<string | null>(null)
   const [newBudget, setNewBudget] = useState('')
@@ -92,6 +94,11 @@ export function GoalDetail() {
               {tr('Tự chủ {level}', { level: goal.autonomy })}
             </span>
             {goal.round > 1 && <span>{tr('Vòng {n}', { n: goal.round })}</span>}
+            {goal.branch && (
+              <span className="inline-flex items-center gap-1 font-mono" title={tr('Task của Mục tiêu rẽ từ nhánh này, duyệt xong thì merge vào đây')}>
+                <GitBranch size={13} /> {goal.branch}
+              </span>
+            )}
           </div>
           {goal.statusReason && <p className="mt-2 text-sm text-amber-700 dark:text-amber-400">{goal.statusReason}</p>}
         </div>
@@ -119,7 +126,10 @@ export function GoalDetail() {
             </Button>
           )}
           {goal.status === 'awaiting_acceptance' && (
-            <Button variant="success" onClick={() => void acceptGoal(goal.id)}>
+            <Button
+              variant="success"
+              onClick={() => (goal.branch ? setAcceptOpen(true) : void acceptGoal(goal.id).catch((e: Error) => toast({ kind: 'error', title: tr('Không nghiệm thu được'), body: e.message })))}
+            >
               <BadgeCheck size={15} /> {tr('Nghiệm thu')}
             </Button>
           )}
@@ -194,6 +204,8 @@ export function GoalDetail() {
           <input className={inputCls} type="number" min={0} step="0.5" value={newBudget} onChange={(e) => setNewBudget(e.target.value)} autoFocus />
         </Field>
       </Modal>
+
+      <GoalAcceptModal goal={goal} open={acceptOpen} onClose={() => setAcceptOpen(false)} />
 
       <ConfirmDialog
         open={confirmCancel}

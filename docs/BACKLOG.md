@@ -93,7 +93,7 @@ Trạng thái ✅ đối chiếu với code ngày 2026-11-21 (các task P2–P7 
 | P11-06 | ✅ Nhóm Mục tiêu trong panel Bộ lọc của Bảng | low | P11-04 | FR-125 |
 | **P12: Vòng lặp tự chạy** ([SPEC-ENGINE.md](SPEC-ENGINE.md)) | | | | |
 | P12-01 | Spike E-S3 (conflict khi tự merge), E-S4 (chi phí Reviewer) | high | P11 | §6 |
-| P12-02 | Nhánh `goal/<id>`, tự merge | high | P12-01 | FR-131 |
+| P12-02 | ✅ (bản 1) Nhánh `goal/<id>`, Approve merge vào nhánh Mục tiêu, conflict tự chạy lại một lần, nghiệm thu có/không merge. Chưa đo tần suất conflict (E-S3) | high | P12-01 | FR-131 |
 | P12-03 | Cổng kiểm chứng, Reviewer, tự Request changes | high | P12-02 | FR-132..134 |
 | P12-04 | Evaluator, vòng lập lại kế hoạch, nghiệm thu có merge | high | P12-03 | FR-135..137 |
 | P12-05 | ✅ (bản 1) Tạm dừng/Tiếp tục, cầu chì ①②⑤, Dừng engine (web + Telegram), thông báo. Còn FR-161, FR-163 | high | — | FR-138, FR-160..164 |

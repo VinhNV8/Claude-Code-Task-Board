@@ -3,7 +3,7 @@
 import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { DATA_DIR, tasks } from './db.ts'
+import { DATA_DIR, goals, tasks } from './db.ts'
 import { parseGitDiff } from '../../web/src/lib/diff.ts'
 import { attributeDiff } from './attribution.ts'
 import type { FileDiff, Project } from './types.ts'
@@ -44,6 +44,81 @@ export function gitBuffer(cwd: string, args: string[], maxBuffer = 16 * 1024 * 1
 const errText = (r: GitResult) => (r.stderr || r.stdout).trim() || `git thoát với mã ${r.code}`
 
 export const taskBranch = (taskId: number) => `claude/task-${taskId}`
+
+// ---------------------------------------------------------------- nhánh Mục tiêu (SPEC-ENGINE FR-131)
+
+export const goalBranchName = (goalId: number) => `goal/${goalId}`
+/** Worktree của nhánh Mục tiêu: nơi merge nhánh task vào `goal/<id>` (không đụng repo chính của người dùng). */
+export const goalWorktreeDir = (projectId: string, goalId: number) => resolve(join(DATA_DIR, 'worktrees', projectId, `goal-${goalId}`))
+
+/** Nhánh gốc của task: task worker của Mục tiêu có nhánh thì rẽ từ `goal/<id>`, còn lại từ mainBranch. */
+export function taskBase(project: Pick<Project, 'mainBranch'>, taskId: number): string {
+  const t = tasks.get(taskId)
+  if (t?.goalId && t.goalRole === 'worker') {
+    const g = goals.get(t.goalId)
+    if (g?.branch) return g.branch
+  }
+  return project.mainBranch
+}
+
+const hasRef = async (repo: string, ref: string) => (await git(repo, ['rev-parse', '--verify', '--quiet', ref])).code === 0
+
+/**
+ * Nhánh `goal/<id>` (tạo từ mainBranch nếu chưa có) và worktree của nó. Gọi lại nhiều lần vẫn an toàn.
+ */
+export async function ensureGoalBranch(project: Pick<Project, 'id' | 'repoPath' | 'mainBranch'>, goalId: number): Promise<Worktree> {
+  const branch = goalBranchName(goalId)
+  const path = goalWorktreeDir(project.id, goalId)
+  const repo = project.repoPath
+  if (!existsSync(repo)) throw new Error(`Không tìm thấy thư mục repo: ${repo}`)
+  if (existsSync(path)) {
+    const head = await git(path, ['rev-parse', '--abbrev-ref', 'HEAD'])
+    if (head.code === 0 && head.stdout.trim() === branch) return { branch, path }
+  }
+  await git(repo, ['worktree', 'prune'])
+  mkdirSync(dirname(path), { recursive: true })
+  let add: GitResult
+  if (await hasRef(repo, `refs/heads/${branch}`)) add = await git(repo, ['worktree', 'add', path, branch])
+  else {
+    if (!(await hasRef(repo, `${project.mainBranch}^{commit}`))) throw new Error(`Repo không có nhánh chính "${project.mainBranch}" (hoặc chưa có commit nào)`)
+    add = await git(repo, ['worktree', 'add', '-b', branch, path, project.mainBranch])
+  }
+  if (add.code !== 0) throw new Error(`Không tạo được nhánh ${branch}: ${errText(add)}`)
+  return { branch, path }
+}
+
+/** Merge nhánh task vào `goal/<id>` trong worktree của Mục tiêu. Conflict thì huỷ merge, nhánh Mục tiêu giữ nguyên. */
+export async function mergeIntoGoal(project: Pick<Project, 'id' | 'repoPath' | 'mainBranch'>, goalId: number, branch: string, message: string): Promise<MergeResult> {
+  const wt = await ensureGoalBranch(project, goalId)
+  // Worktree Mục tiêu chỉ do Task Board ghi: còn file dở (lần merge trước bị ngắt) thì dọn trước khi merge
+  const st = await git(wt.path, ['status', '--porcelain'])
+  if (st.stdout.trim()) {
+    await git(wt.path, ['reset', '--hard', 'HEAD'])
+    await git(wt.path, ['clean', '-fd'])
+  }
+  return mergeBranch(wt.path, branch, message)
+}
+
+/** Xoá worktree của Mục tiêu (nghiệm thu, huỷ). `deleteBranch`: xoá cả nhánh `goal/<id>` (đã merge vào nhánh chính). */
+export async function removeGoalWorktree(project: Pick<Project, 'id' | 'repoPath'>, goalId: number, opts: { deleteBranch?: boolean } = {}) {
+  const path = goalWorktreeDir(project.id, goalId)
+  await git(project.repoPath, ['worktree', 'remove', '--force', path])
+  await git(project.repoPath, ['worktree', 'prune'])
+  if (opts.deleteBranch) await git(project.repoPath, ['branch', '-D', goalBranchName(goalId)])
+  try {
+    if (existsSync(path)) rmSync(path, { recursive: true, force: true })
+  } catch {
+    /* file bị khoá trên Windows: bỏ qua */
+  }
+}
+
+/** Số commit `branch` đi trước `base`; nhánh không tồn tại thì -1. */
+export async function branchAhead(repo: string, branch: string, base: string): Promise<number> {
+  if (!(await hasRef(repo, `refs/heads/${branch}`))) return -1
+  const r = await git(repo, ['rev-list', '--count', `${base}..${branch}`])
+  if (r.code !== 0) throw new Error(`Không đếm được commit của nhánh "${branch}": ${errText(r)}`)
+  return Number(r.stdout.trim()) || 0
+}
 export const worktreeDir = (projectId: string, taskId: number) => resolve(join(DATA_DIR, 'worktrees', projectId, String(taskId)))
 
 export interface Worktree {
@@ -78,9 +153,10 @@ export async function createWorktree(project: Pick<Project, 'id' | 'repoPath' | 
   let add: GitResult
   if (hasBranch) add = await git(repo, ['worktree', 'add', path, branch])
   else {
-    const hasMain = await git(repo, ['rev-parse', '--verify', '--quiet', `${project.mainBranch}^{commit}`])
-    if (hasMain.code !== 0) throw new Error(`Repo không có nhánh chính "${project.mainBranch}" (hoặc chưa có commit nào)`)
-    add = await git(repo, ['worktree', 'add', '-b', branch, path, project.mainBranch])
+    const base = taskBase(project, taskId)
+    const hasMain = await git(repo, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`])
+    if (hasMain.code !== 0) throw new Error(`Repo không có nhánh "${base}" (hoặc chưa có commit nào)`)
+    add = await git(repo, ['worktree', 'add', '-b', branch, path, base])
   }
   if (add.code !== 0) throw new Error(`git worktree add thất bại: ${errText(add)}`)
   return { branch, path }
@@ -104,7 +180,7 @@ export async function removeWorktree(project: Pick<Project, 'id' | 'repoPath'>, 
 export async function resetWorktree(project: Pick<Project, 'id' | 'repoPath' | 'mainBranch'>, taskId: number): Promise<Worktree> {
   const wt = await createWorktree(project, taskId)
   const path = wt.path
-  const reset = await git(path, ['reset', '--hard', project.mainBranch])
+  const reset = await git(path, ['reset', '--hard', taskBase(project, taskId)])
   if (reset.code !== 0) throw new Error(`Không reset được worktree: ${errText(reset)}`)
   const clean = await git(path, ['clean', '-fd'])
   if (clean.code !== 0) throw new Error(`Không dọn được worktree: ${errText(clean)}`)
@@ -229,7 +305,7 @@ export async function taskDiff(project: DiffProject, taskId: number): Promise<Fi
   const r = await git(repo, [
     '-c', 'core.quotePath=false',
     'diff', '--no-color', '--no-ext-diff', '-M',
-    `${project.mainBranch}...${branch}`, '--',
+    `${taskBase(project, taskId)}...${branch}`, '--',
   ])
   if (r.code !== 0) throw new Error(`git diff thất bại: ${errText(r)}`)
   return parseGitDiff(r.stdout)

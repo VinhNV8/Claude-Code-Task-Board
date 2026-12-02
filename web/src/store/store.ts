@@ -11,6 +11,7 @@ import type {
   GoalPlan,
   GoalPlanDoc,
   GoalProposal,
+  GoalBranchInfo,
   MergeCheck,
   LogEvent,
   PermissionMode,
@@ -657,11 +658,16 @@ export async function cancelGoal(goalId: number) {
   return g
 }
 
-export async function acceptGoal(goalId: number) {
-  const g = await act(() => api<Goal>('POST', `/goals/${goalId}/accept`), tr('Không nghiệm thu được'))
-  if (g) upsertGoal(g)
+/** Nghiệm thu. Mục tiêu có nhánh riêng: `merge` = merge vào nhánh chính (mặc định), false = giữ nhánh. Lỗi ném ra để hộp thoại hiện. */
+export async function acceptGoal(goalId: number, merge = true) {
+  const g = await api<Goal>('POST', `/goals/${goalId}/accept`, { merge })
+  upsertGoal(g)
+  toast({ kind: 'success', title: tr('Đã nghiệm thu G{id}', { id: goalId }) })
   return g
 }
+
+/** FR-131: nhánh `goal/<id>` so với nhánh chính (null: Mục tiêu không có nhánh riêng). */
+export const fetchGoalBranch = (goalId: number) => api<{ branch: GoalBranchInfo | null }>('GET', `/goals/${goalId}/branch`).then((r) => r.branch)
 
 /** FR-160: tạm dừng Mục tiêu (task trong hàng đợi chờ lại, task đang chạy được chạy hết). */
 export async function pauseGoal(goalId: number) {
