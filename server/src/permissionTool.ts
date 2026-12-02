@@ -11,6 +11,8 @@ import { nodeEnv, scriptArgs } from './runtime.ts'
 
 export const MCP_SERVER_NAME = 'taskboard'
 export const PERMISSION_PROMPT_TOOL = `mcp__${MCP_SERVER_NAME}__approve`
+/** SPEC-ENGINE FR-126: tool đề xuất task, chỉ bật cho task worker của Mục tiêu. */
+export const PROPOSE_TOOL = `mcp__${MCP_SERVER_NAME}__propose_tasks`
 export const MCP_CONFIG_SUFFIX = '.mcp.json'
 
 /** Prompt tool bật mặc định; tắt bằng TASKBOARD_PERMISSION_TOOL=off|0|false|no. */
@@ -34,6 +36,8 @@ export interface McpServerOptions {
   tsxLoader?: string
   /** Đường dẫn tuyệt đối tới server/src/mcp/permission.ts. */
   scriptPath?: string
+  /** Bật tool `propose_tasks` (FR-126) */
+  propose?: boolean
 }
 
 export const PERMISSION_SCRIPT = join(import.meta.dirname, 'mcp', 'permission.ts')
@@ -65,6 +69,7 @@ export function buildMcpConfig(o: McpServerOptions) {
           TASKBOARD_PORT: String(o.port),
           TASKBOARD_TOKEN: o.token,
           ...(o.timeoutMs ? { TASKBOARD_PERMISSION_TIMEOUT_MS: String(Math.round(o.timeoutMs)) } : {}),
+          ...(o.propose ? { TASKBOARD_PROPOSE: '1' } : {}),
         },
       },
     },

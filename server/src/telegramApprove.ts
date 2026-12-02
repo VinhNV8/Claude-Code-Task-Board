@@ -421,9 +421,23 @@ export const BACKOFF_MAX_MS = 60_000
 
 export const nextBackoff = (prev: number) => (prev ? Math.min(prev * 2, BACKOFF_MAX_MS) : BACKOFF_START_MS)
 
+/** Tin nhắn văn bản gửi tới bot (lệnh như /stop_engine). */
+export interface IncomingMessage {
+  message_id: number
+  text?: string
+  chat: { id: number; username?: string }
+}
+
 interface Update {
   update_id: number
   callback_query?: CallbackQuery
+  message?: IncomingMessage
+}
+
+/** Tên lệnh trong tin nhắn: "/stop_engine@MyBot abc" → "stop_engine". */
+export function parseCommand(text: string | undefined): string | undefined {
+  const m = text?.trim().match(/^\/([a-z_]+)(?:@\w+)?(?:\s|$)/i)
+  return m?.[1].toLowerCase()
 }
 
 export interface PollerDeps {
@@ -432,6 +446,8 @@ export interface PollerDeps {
   getOffset: () => number
   setOffset: (offset: number) => void
   onCallback: (cq: CallbackQuery, cfg: TelegramConfig) => Promise<unknown>
+  /** Lệnh văn bản từ chat đã cấu hình (SPEC-ENGINE FR-162: /stop_engine). Không có: chỉ nhận nút bấm. */
+  onCommand?: (command: string, msg: IncomingMessage, cfg: TelegramConfig) => Promise<unknown>
   log: (msg: string) => void
   /** Chờ có thể huỷ; test thay bằng hàm ghi lại thời gian chờ. */
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>
@@ -466,7 +482,7 @@ export function createTelegramPoller(deps: PollerDeps) {
         updates = await callTelegram<Update[]>(
           cfg.token,
           'getUpdates',
-          { offset: deps.getOffset() || undefined, timeout: POLL_TIMEOUT_S, allowed_updates: ['callback_query'] },
+          { offset: deps.getOffset() || undefined, timeout: POLL_TIMEOUT_S, allowed_updates: deps.onCommand ? ['callback_query', 'message'] : ['callback_query'] },
           deps.fetchImpl,
           { timeoutMs: (POLL_TIMEOUT_S + 15) * 1000, signal },
         )
@@ -490,6 +506,17 @@ export function createTelegramPoller(deps: PollerDeps) {
         if (signal.aborted) return
         // Ghi offset trước khi xử lý: một update lỗi không bị nhận lại mãi
         if (typeof u.update_id === 'number' && u.update_id + 1 > deps.getOffset()) deps.setOffset(u.update_id + 1)
+        if (u.message && deps.onCommand) {
+          const command = parseCommand(u.message.text)
+          // Chỉ nhận lệnh từ đúng chat đã cấu hình
+          if (!command || !isConfiguredChat(u.message.chat, cfg.chatId)) continue
+          try {
+            await deps.onCommand(command, u.message, cfg)
+          } catch (e) {
+            deps.log(`Lỗi xử lý lệnh Telegram /${command}: ${(e as Error)?.message ?? e}`)
+          }
+          continue
+        }
         if (!u.callback_query) continue
         try {
           await deps.onCallback(u.callback_query, cfg)

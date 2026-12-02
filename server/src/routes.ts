@@ -10,7 +10,7 @@ import { PREVIEW_PORT, PREVIEW_TTL_MS, signPreviewToken } from './preview.ts'
 import { retryTask } from './retry.ts'
 import { resumeTask } from './resume.ts'
 import { checkKeyToken } from './apiKeyBroker.ts'
-import { claudeApiKey, events, inTransaction, projects, reviews, runs, scheduleRuns, schedules, settings, taskDeps, tasks, telegramToken, templates, testRuns } from './db.ts'
+import { claudeApiKey, events, goalPlans, goalProposals, goals, inTransaction, projects, reviews, runs, scheduleRuns, schedules, settings, taskDeps, tasks, telegramToken, templates, testRuns } from './db.ts'
 import { ClaudeAuthError, mergeAuth } from './claudeAuth.ts'
 import { ScheduleError, checkCron, validateSchedule, type ScheduleInput } from './schedules.ts'
 import { nextRuns } from './cron.ts'
@@ -42,6 +42,29 @@ import { planPermissionSync } from './permissionSync.ts'
 import { agentProblem, listAgents } from './agents/index.ts'
 import { parseAgent, parseChain, resolveAgent } from '../../web/src/lib/agent.ts'
 import { importTasks } from './taskImport.ts'
+import {
+  acceptGoal,
+  approveGoalPlan,
+  approveProposal,
+  cancelGoal,
+  checkGoalPlan,
+  createGoal,
+  engineState,
+  feedbackGoalPlan,
+  getGoal,
+  pauseGoal,
+  proposeTasks,
+  rejectProposal,
+  resumeGoal,
+  startEngine,
+  stopEngine,
+  watchGoals,
+  type GoalBody,
+  type PlanBody,
+  type ProposalDecisionBody,
+  type ProposeBody,
+  type ResumeBody,
+} from './goals.ts'
 import { duplicateFields } from './taskDuplicate.ts'
 import { MAX_FILE_BYTES, addAttachment, attachmentPath, copyAttachments, removeAllAttachments, removeAttachment } from './attachments.ts'
 import { createReadStream } from 'node:fs'
@@ -130,8 +153,38 @@ export async function routes(app: FastifyInstance) {
       diffs,
       claudeLimit: getClaudeLimit(),
       agents: listAgents(),
+      goals: goals.all(),
+      goalPlans: goalPlans.all(),
+      goalProposals: goalProposals.all(),
+      engine: engineState(),
     }
   })
+
+  // ------------------------------------------------------------ Mục tiêu (SPEC-ENGINE P11)
+
+  watchGoals()
+  app.get('/api/goals', async () => ({ goals: goals.all(), plans: goalPlans.all() }))
+  app.post<{ Body: GoalBody }>('/api/goals', async (req) => createGoal(req.body))
+  app.get<{ Params: { id: string } }>('/api/goals/:id', async (req) => {
+    const goal = getGoal(req.params.id)
+    return { goal, plans: goalPlans.byGoal(goal.id), proposals: goalProposals.byGoal(goal.id), tasks: tasks.byGoal(goal.id).map(decorateTask) }
+  })
+  app.post<{ Params: { id: string }; Body: PlanBody }>('/api/goals/:id/plan/check', async (req) => checkGoalPlan(Number(req.params.id), req.body))
+  app.post<{ Params: { id: string }; Body: PlanBody }>('/api/goals/:id/plan/approve', async (req) => approveGoalPlan(Number(req.params.id), req.body))
+  app.post<{ Params: { id: string }; Body: { feedback?: unknown } }>('/api/goals/:id/plan/feedback', async (req) =>
+    feedbackGoalPlan(Number(req.params.id), req.body?.feedback),
+  )
+  app.post<{ Params: { id: string } }>('/api/goals/:id/cancel', async (req) => cancelGoal(Number(req.params.id)))
+  app.post<{ Params: { id: string } }>('/api/goals/:id/accept', async (req) => acceptGoal(Number(req.params.id)))
+  // FR-160, FR-162: tạm dừng / tiếp tục Mục tiêu, Dừng engine
+  app.post<{ Params: { id: string } }>('/api/goals/:id/pause', async (req) => pauseGoal(Number(req.params.id), 'user'))
+  app.post<{ Params: { id: string }; Body: ResumeBody }>('/api/goals/:id/resume', async (req) => resumeGoal(Number(req.params.id), req.body))
+  app.get('/api/engine', async () => engineState())
+  app.post('/api/engine/stop', async () => stopEngine())
+  app.post('/api/engine/start', async () => startEngine())
+  // FR-126: đề xuất task từ agent
+  app.post<{ Params: { pid: string }; Body: ProposalDecisionBody }>('/api/goal-proposals/:pid/approve', async (req) => approveProposal(Number(req.params.pid), req.body))
+  app.post<{ Params: { pid: string }; Body: ProposalDecisionBody }>('/api/goal-proposals/:pid/reject', async (req) => rejectProposal(Number(req.params.pid), req.body))
 
   // SPEC-MULTI-AGENT FR-92: trạng thái từng agent (đã hỗ trợ, đã cài, phiên bản). ?refresh=1: dò lại CLI.
   app.get<{ Querystring: { refresh?: string } }>('/api/agents', async (req) => listAgents(req.query.refresh === '1'))
@@ -673,6 +726,12 @@ export async function routes(app: FastifyInstance) {
     if (typeof b.toolName !== 'string' || !b.toolName) throw new HttpError(400, 'Thiếu toolName')
     const input = b.input && typeof b.input === 'object' && !Array.isArray(b.input) ? b.input : {}
     return requestPermission({ taskId: t.id, toolName: b.toolName, input, requestId: b.requestId || undefined })
+  })
+
+  // MCP `taskboard.propose_tasks` gọi về (server/src/mcp/permission.ts, FR-126)
+  app.post<{ Body: ProposeBody }>('/api/internal/propose-tasks', async (req) => {
+    if (req.headers['x-taskboard-token'] !== INTERNAL_TOKEN) throw new HttpError(401, 'Token nội bộ không hợp lệ')
+    return proposeTasks(req.body)
   })
 
   // ------------------------------------------------------------ templates (FR-06)

@@ -7,6 +7,10 @@ import type {
   Answers,
   DemoFlags,
   FileDiff,
+  Goal,
+  GoalPlan,
+  GoalPlanDoc,
+  GoalProposal,
   MergeCheck,
   LogEvent,
   PermissionMode,
@@ -63,6 +67,13 @@ export interface State {
   claudeLimit: ClaudeLimit | null
   /** Trạng thái các agent chạy task (SPEC-MULTI-AGENT FR-92) */
   agents: AgentInfo[]
+  /** Mục tiêu và bản kế hoạch của Planner (SPEC-ENGINE P11) */
+  goals: Goal[]
+  goalPlans: GoalPlan[]
+  /** Đề xuất task từ agent (FR-126) */
+  goalProposals: GoalProposal[]
+  /** FR-162: Dừng engine. `stoppedAt` có giá trị = engine đang dừng */
+  engine: { stoppedAt?: number }
   toasts: Toast[]
   settings: Settings
   demo: DemoFlags
@@ -91,6 +102,10 @@ let state: State = {
   budgets: {},
   claudeLimit: null,
   agents: [],
+  goals: [],
+  goalPlans: [],
+  goalProposals: [],
+  engine: {},
   toasts: [],
   settings: {
     maxParallel: 2,
@@ -210,11 +225,11 @@ async function act<T>(fn: () => Promise<T>, errorTitle = tr('Thao tác thất b�
 
 async function loadState() {
   const s = await api<
-    Pick<State, 'projects' | 'templates' | 'schedules' | 'tasks' | 'runs' | 'settings' | 'permissions' | 'reviews' | 'diffs' | 'testRuns' | 'budgets' | 'claudeLimit' | 'agents'>
+    Pick<State, 'projects' | 'templates' | 'schedules' | 'tasks' | 'runs' | 'settings' | 'permissions' | 'reviews' | 'diffs' | 'testRuns' | 'budgets' | 'claudeLimit' | 'agents' | 'goals' | 'goalPlans' | 'goalProposals' | 'engine'>
   >('GET', '/state')
   loadedRuns.clear()
   loadedTests.clear()
-  set(() => ({ ...s, schedules: s.schedules ?? [], testRuns: s.testRuns ?? [], budgets: s.budgets ?? {}, claudeLimit: s.claudeLimit ?? null, agents: s.agents ?? [], testOutputs: {}, events: [], loaded: true }))
+  set(() => ({ ...s, schedules: s.schedules ?? [], testRuns: s.testRuns ?? [], budgets: s.budgets ?? {}, claudeLimit: s.claudeLimit ?? null, agents: s.agents ?? [], goals: s.goals ?? [], goalPlans: s.goalPlans ?? [], goalProposals: s.goalProposals ?? [], engine: s.engine ?? {}, testOutputs: {}, events: [], loaded: true }))
 }
 
 // ------------------------------------------------------------ output chạy test (FR-34, tải khi mở panel)
@@ -317,6 +332,10 @@ type ServerMessage =
   | { type: 'budget_alert'; projectId: string; level: 'warn' | 'over'; month: string; message: string }
   | { type: 'rule_suggestions'; projectId: string; suggestions: RuleSuggestion[] }
   | { type: 'claude_limit'; limit: ClaudeLimit | null }
+  | { type: 'goal'; goal: Goal }
+  | { type: 'goal_plan'; plan: GoalPlan }
+  | { type: 'goal_proposal'; proposal: GoalProposal }
+  | { type: 'engine'; stoppedAt?: number }
 
 const upsert = <T extends { id: unknown }>(list: T[], item: T) =>
   list.some((x) => x.id === item.id) ? list.map((x) => (x.id === item.id ? item : x)) : [...list, item]
@@ -348,6 +367,29 @@ function onMessage(m: ServerMessage) {
     case 'claude_limit':
       set(() => ({ claudeLimit: m.limit }))
       break
+    case 'goal': {
+      const prev = state.goals.find((g) => g.id === m.goal.id)?.status
+      set((s) => ({ goals: upsert(s.goals, m.goal).sort((a, b) => b.id - a.id) }))
+      if (prev && prev !== m.goal.status) notifyGoal(m.goal)
+      break
+    }
+    case 'goal_plan':
+      set((s) => ({ goalPlans: upsert(s.goalPlans, m.plan) }))
+      break
+    case 'engine':
+      set(() => ({ engine: m.stoppedAt ? { stoppedAt: m.stoppedAt } : {} }))
+      break
+    case 'goal_proposal': {
+      const isNew = !state.goalProposals.some((p) => p.id === m.proposal.id)
+      set((s) => ({ goalProposals: upsert(s.goalProposals, m.proposal) }))
+      if (isNew && m.proposal.status === 'pending')
+        notify({
+          kind: 'info',
+          title: tr('G{id}: agent đề xuất {n} task', { id: m.proposal.goalId, n: m.proposal.tasks.length }),
+          body: m.proposal.reason,
+        })
+      break
+    }
     case 'test_run': {
       const r = m.testRun
       const prev = state.testRuns.find((x) => x.taskId === r.taskId)
@@ -544,6 +586,122 @@ export async function deleteAttachment(taskId: number, name: string) {
 }
 
 /** FR-01a: kiểm tra (dryRun) hoặc tạo task hàng loạt. Lỗi ném ApiError (kèm `code`), modal tự hiển thị. */
+// ------------------------------------------------------------ Mục tiêu (SPEC-ENGINE P11)
+
+/** Mốc cần người dùng biết: kế hoạch chờ duyệt, cần người, chờ nghiệm thu. */
+function notifyGoal(g: Goal) {
+  const title =
+    g.status === 'awaiting_plan_approval'
+      ? tr('G{id}: kế hoạch chờ duyệt', { id: g.id })
+      : g.status === 'needs_human'
+        ? tr('G{id}: cần bạn xử lý', { id: g.id })
+        : g.status === 'awaiting_acceptance'
+          ? tr('G{id}: mọi task đã xong, chờ nghiệm thu', { id: g.id })
+          : g.status === 'paused' && g.pausedBy === 'fuse'
+            ? tr('G{id}: tạm dừng vì chạm cầu chì', { id: g.id })
+            : undefined
+  if (title) notify({ kind: g.status === 'needs_human' || g.status === 'paused' ? 'warning' : 'info', title, body: g.statusReason ?? g.title })
+}
+
+const upsertGoal = (g: Goal) => set((s) => ({ goals: upsert(s.goals, g).sort((a, b) => b.id - a.id) }))
+
+export interface GoalInput {
+  projectId: string
+  title: string
+  idea: string
+  criteria: string[]
+  budgetUsd?: number
+  maxTasks?: number
+  plannerModel?: string
+}
+
+export async function createGoal(input: GoalInput): Promise<Goal | undefined> {
+  const r = await act(() => api<{ goal: Goal; planner: Task }>('POST', '/goals', input), tr('Không tạo được Mục tiêu'))
+  if (!r) return undefined
+  upsertGoal(r.goal)
+  set((s) => ({ tasks: upsert(s.tasks, r.planner) }))
+  return r.goal
+}
+
+export interface GoalPlanCheck {
+  plan: GoalPlanDoc
+  criteria: string[]
+  errors: string[]
+  rows: ImportResult['rows']
+  uncovered: string[]
+}
+
+/** Kiểm tra bản kế hoạch (có thể đã sửa) như khi tạo thật. Lỗi mạng/server ném ra để form tự hiện. */
+export const checkGoalPlan = (goalId: number, plan?: GoalPlanDoc) => api<GoalPlanCheck>('POST', `/goals/${goalId}/plan/check`, plan ? { plan } : {})
+
+export async function approveGoalPlan(goalId: number, body: { plan?: GoalPlanDoc; run: boolean; confirmAuto?: boolean }) {
+  const r = await api<{ goal: Goal; plan: GoalPlan; tasks: Task[] }>('POST', `/goals/${goalId}/plan/approve`, body)
+  upsertGoal(r.goal)
+  set((s) => ({ goalPlans: upsert(s.goalPlans, r.plan), tasks: r.tasks.reduce((list, t) => upsert(list, t), s.tasks) }))
+  toast({ kind: 'success', title: tr('Đã duyệt kế hoạch G{id}', { id: goalId }), body: tr('Tạo {n} task', { n: r.tasks.length }) })
+  return r
+}
+
+export async function feedbackGoalPlan(goalId: number, feedback: string) {
+  const r = await act(() => api<{ goal: Goal; planner: Task }>('POST', `/goals/${goalId}/plan/feedback`, { feedback }), tr('Không gửi được góp ý'))
+  if (r) {
+    upsertGoal(r.goal)
+    set((s) => ({ tasks: upsert(s.tasks, r.planner) }))
+  }
+  return r
+}
+
+export async function cancelGoal(goalId: number) {
+  const g = await act(() => api<Goal>('POST', `/goals/${goalId}/cancel`), tr('Không huỷ được Mục tiêu'))
+  if (g) upsertGoal(g)
+  return g
+}
+
+export async function acceptGoal(goalId: number) {
+  const g = await act(() => api<Goal>('POST', `/goals/${goalId}/accept`), tr('Không nghiệm thu được'))
+  if (g) upsertGoal(g)
+  return g
+}
+
+/** FR-160: tạm dừng Mục tiêu (task trong hàng đợi chờ lại, task đang chạy được chạy hết). */
+export async function pauseGoal(goalId: number) {
+  const g = await act(() => api<Goal>('POST', `/goals/${goalId}/pause`), tr('Không tạm dừng được Mục tiêu'))
+  if (g) upsertGoal(g)
+  return g
+}
+
+/** Tiếp tục Mục tiêu, có thể kèm budget mới. Lỗi (`FUSE`: cầu chì còn chạm) ném ra để nơi gọi hiện. */
+export async function resumeGoal(goalId: number, budgetUsd?: number) {
+  const g = await api<Goal>('POST', `/goals/${goalId}/resume`, budgetUsd !== undefined ? { budgetUsd } : {})
+  upsertGoal(g)
+  return g
+}
+
+/** FR-162: Dừng / bật lại engine. */
+export async function setEngine(stop: boolean) {
+  const r = await act(() => api<{ stoppedAt?: number }>('POST', `/engine/${stop ? 'stop' : 'start'}`), tr('Không đổi được trạng thái engine'))
+  if (r) {
+    set(() => ({ engine: r }))
+    toast({ kind: stop ? 'warning' : 'success', title: stop ? tr('Đã dừng engine') : tr('Đã bật lại engine') })
+  }
+  return r
+}
+
+/** FR-126: duyệt đề xuất task của agent. Lỗi (kể cả `CONFIRM_AUTO`) ném ra để nơi gọi xử lý. */
+export async function approveGoalProposal(id: number, body: { run: boolean; confirmAuto?: boolean }) {
+  const r = await api<{ proposal: GoalProposal; tasks: Task[]; goal: Goal }>('POST', `/goal-proposals/${id}/approve`, body)
+  upsertGoal(r.goal)
+  set((s) => ({ goalProposals: upsert(s.goalProposals, r.proposal), tasks: r.tasks.reduce((list, t) => upsert(list, t), s.tasks) }))
+  toast({ kind: 'success', title: tr('Đã duyệt đề xuất P{id}', { id }), body: tr('Tạo {n} task', { n: r.tasks.length }) })
+  return r
+}
+
+export async function rejectGoalProposal(id: number, reason?: string) {
+  const r = await act(() => api<{ proposal: GoalProposal }>('POST', `/goal-proposals/${id}/reject`, { reason }), tr('Không từ chối được đề xuất'))
+  if (r) set((s) => ({ goalProposals: upsert(s.goalProposals, r.proposal) }))
+  return r
+}
+
 export async function importTasks(req: ImportRequest): Promise<ImportResult & { tasks: Task[] }> {
   const r = await api<ImportResult & { tasks: Task[] }>('POST', '/tasks/import', req)
   if (r.tasks.length) set((s) => ({ tasks: r.tasks.reduce((list, t) => upsert(list, t), s.tasks) }))

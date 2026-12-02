@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState, type DragEvent } from 'react'
-import { useSearchParams } from 'react-router-dom'
-import { ChevronLeft, FileUp, FolderGit2, KanbanSquare, Plus, Radar, Rows3 } from 'lucide-react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { ChevronLeft, FileUp, FolderGit2, GanttChart, KanbanSquare, Plus, Radar, Rows3, Target, X } from 'lucide-react'
 import { queueTask, retryTask, runTaskNow, stopTask, unqueueTask, useStore } from '../store/store'
 import { STATUS_META } from '../lib/format'
 import { BOARD_COLUMNS, DRAG_MIME, applyDrop, canDrag, columnTasks, dropAction, isStale, type BoardColumn, type DropAction, type DropHandlers } from '../lib/board'
 import { collectTags, facetCounts, filterToParams, matchTask, parseFilter, pruneProjects, type BoardFilter } from '../lib/taskFilter'
+import { GOAL_ACTIVE } from '../lib/goal'
 import { FILTER_PANEL_STORAGE_KEY, loadCollapsed, saveCollapsed } from '../lib/sidebar'
 import {
   TRIAGE_COLLAPSED_KEY,
@@ -29,6 +30,7 @@ import { BoardFilterPanel, BoardToolbar } from '../components/BoardFilters'
 import { AttentionStrip } from '../components/Attention'
 import { OpsView } from '../components/OpsView'
 import { TriageList } from '../components/TriageView'
+import { TimelineView } from '../components/TimelineView'
 import { TaskPanel } from '../components/TaskPanel'
 import { BLANK_PROJECT, ProjectModal } from './Projects'
 import type { Project, Task, TaskStatus } from '../types'
@@ -66,6 +68,7 @@ const VIEW_ICON: Record<WorkView, JSX.Element> = {
   board: <KanbanSquare size={15} />,
   ops: <Radar size={15} />,
   triage: <Rows3 size={15} />,
+  timeline: <GanttChart size={15} />,
 }
 
 function storage(): Storage | undefined {
@@ -131,7 +134,10 @@ export function Board() {
   const taskParam = parseTaskParam(params.get('task'))
   const selectedId = taskParam !== undefined && s.tasks.some((t) => t.id === taskParam) ? taskParam : undefined
 
-  const setFilter = (next: BoardFilter) => setParams(withParams(filterToParams(next), { view, task: params.get('task') }), { replace: true })
+  // SPEC-ENGINE P11: `?goal=3` chỉ hiện task của Mục tiêu G3 (mở từ trang Mục tiêu)
+  const goalParam = Number(params.get('goal')) || undefined
+  const goal = goalParam !== undefined ? s.goals.find((g) => g.id === goalParam) : undefined
+  const setFilter = (next: BoardFilter) => setParams(withParams(filterToParams(next), { view, task: params.get('task'), goal: params.get('goal') }), { replace: true })
   const setView = (v: WorkView) => {
     try {
       storage()?.setItem(VIEW_STORAGE_KEY, v)
@@ -155,7 +161,7 @@ export function Board() {
 
   const allTags = useMemo(() => collectTags(s.tasks.map((t) => t.tags)), [s.tasks])
 
-  const tasks = useMemo(() => s.tasks.filter((t) => matchTask(t, filter)), [s.tasks, filter])
+  const tasks = useMemo(() => s.tasks.filter((t) => matchTask(t, filter) && (goalParam === undefined || t.goalId === goalParam)), [s.tasks, filter, goalParam])
 
   // Số task cạnh từng lựa chọn trong panel: chỉ đếm task đang hiện được trên bảng (bỏ Done cũ khi đang ẩn)
   const counts = useMemo(() => {
@@ -163,6 +169,18 @@ export function Board() {
     const pool = s.tasks.filter((t) => !isStale(t, hideOld, now))
     return facetCounts(pool, filter, s.projects.map((p) => p.id), allTags)
   }, [s.tasks, s.projects, filter, hideOld, allTags])
+
+  // P11-06: Mục tiêu trong panel Bộ lọc: đang chạy hoặc có task khớp bộ lọc, kèm số task khớp
+  const goalFacets = useMemo(() => {
+    const now = Date.now()
+    const n = new Map<number, number>()
+    for (const t of s.tasks) if (t.goalId && matchTask(t, filter) && !isStale(t, hideOld, now)) n.set(t.goalId, (n.get(t.goalId) ?? 0) + 1)
+    const inProjects = (pid: string) => !filter.projectIds.length || filter.projectIds.includes(pid)
+    return s.goals
+      .filter((g) => g.id === goalParam || n.has(g.id) || (GOAL_ACTIVE.includes(g.status) && inProjects(g.projectId)))
+      .map((g) => ({ id: g.id, title: g.title, count: n.get(g.id) ?? 0 }))
+  }, [s.tasks, s.goals, filter, hideOld, goalParam])
+  const setGoal = (id: number | undefined) => setParams(withParams(params, { goal: id === undefined ? null : String(id) }), { replace: true })
 
   // Badge "cần xử lý" theo project (không phụ thuộc bộ lọc)
   const attention = useMemo(() => {
@@ -459,6 +477,9 @@ export function Board() {
         onCollapsedChange={setPanelCollapsed}
         mobileOpen={mobileFilterOpen}
         onAddProject={addProject}
+        goals={goalFacets}
+        goalId={goalParam}
+        onGoalChange={setGoal}
       />
 
       <div className="flex min-w-0 flex-1 flex-col self-stretch">
@@ -471,7 +492,22 @@ export function Board() {
           showChips={panelCollapsed}
           mobileOpen={mobileFilterOpen}
           onToggleMobile={() => setMobileFilterOpen((v) => !v)}
-          right={<ViewSwitcher view={view} onChange={setView} />}
+          right={
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {goalParam !== undefined && (
+                <span className="inline-flex max-w-[16rem] items-center gap-1 rounded-full bg-indigo-50 py-0.5 pl-2.5 pr-1 text-xs font-medium text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                  <Target size={12} className="shrink-0" />
+                  <Link to={`/goals/${goalParam}`} className="truncate hover:underline" title={goal?.title}>
+                    G{goalParam} {goal?.title}
+                  </Link>
+                  <button onClick={() => setParams(withParams(params, { goal: null }), { replace: true })} className="rounded-full p-0.5 hover:bg-indigo-100 dark:hover:bg-indigo-900" aria-label={tr('Bỏ lọc Mục tiêu')}>
+                    <X size={12} />
+                  </button>
+                </span>
+              )}
+              <ViewSwitcher view={view} onChange={setView} />
+            </div>
+          }
         />
 
         {noTasks && firstTask}
@@ -481,6 +517,8 @@ export function Board() {
         {!noTasks && view === 'ops' && (
           <OpsView tasks={tasks} attention={attnOps} projects={s.projects} hideOld={hideOld} taskLink={taskLink} onOpen={(id) => openTask(id)} />
         )}
+
+        {!noTasks && view === 'timeline' && <TimelineView tasks={tasks} projects={s.projects} selectedId={selectedId} onOpen={(id) => openTask(id)} />}
 
         {!noTasks && view === 'triage' && (
           <div className="flex min-h-[480px] overflow-hidden rounded-lg border border-slate-200 bg-white md:h-[calc(100vh-10rem)] dark:border-slate-800 dark:bg-slate-900">

@@ -222,6 +222,115 @@ export interface Task {
   blockedReason?: string
   /** Các task phải Done trước khi task này được chạy (SPEC FR-08). Lưu ở bảng task_deps. */
   dependsOn?: number[]
+  /** SPEC-ENGINE FR-124: Mục tiêu sở hữu task. Không có: task thường. */
+  goalId?: number
+  /** Vai trò trong Mục tiêu: planner (lập kế hoạch, chỉ đọc) hoặc worker (task trong bản kế hoạch). */
+  goalRole?: GoalRole
+  /** Vòng kế hoạch đã sinh ra task (1, 2…). */
+  goalRound?: number
+  /** Mã của task trong bản kế hoạch, ví dụ `T3`. */
+  planCode?: string
+  /** Mã tiêu chí hoàn thành mà task phủ, ví dụ `['C1', 'C3']`. */
+  covers?: string[]
+  /** FR-126: task đã đề xuất ra task này qua `propose_tasks`. */
+  parentTaskId?: number
+}
+
+// ------------------------------------------------------------ Mục tiêu (SPEC-ENGINE P11)
+
+export type GoalRole = 'planner' | 'worker'
+/** L1: tự chạy, duyệt từng task. L2/L3 (tự duyệt, tự lập lại kế hoạch) làm ở P12. */
+export type GoalAutonomy = 'L1' | 'L2' | 'L3'
+export type GoalStatus = 'planning' | 'awaiting_plan_approval' | 'running' | 'awaiting_acceptance' | 'needs_human' | 'paused' | 'done' | 'cancelled'
+/** FR-160, FR-162: ai làm Mục tiêu tạm dừng */
+export type GoalPausedBy = 'user' | 'fuse' | 'engine'
+
+export interface Goal {
+  id: number
+  projectId: string
+  title: string
+  /** Ý tưởng gốc (Markdown) */
+  idea: string
+  /** Tiêu chí hoàn thành, mã C1, C2… theo thứ tự. Rỗng: Planner đề xuất. */
+  criteria: string[]
+  autonomy: GoalAutonomy
+  status: GoalStatus
+  /** Lý do khi `needs_human` */
+  statusReason?: string
+  /** Budget riêng của Mục tiêu (USD). Không có: chỉ theo budget project. */
+  budgetUsd?: number
+  maxTasks: number
+  /** Model của Planner (alias hoặc ID). */
+  plannerModel?: string
+  /** Vòng kế hoạch hiện tại */
+  round: number
+  /** Khi `paused`: ai dừng, và trạng thái sẽ quay lại khi Tiếp tục */
+  pausedBy?: GoalPausedBy
+  pausedFrom?: GoalStatus
+  /** Lần Tiếp tục gần nhất: cầu chì "lỗi liên tiếp" chỉ đếm task kết thúc sau mốc này */
+  resumedAt?: number
+  createdAt: number
+  updatedAt: number
+}
+
+/** Một task trong bản kế hoạch của Planner (JSON). */
+export interface GoalPlanTask {
+  code: string
+  title: string
+  prompt: string
+  dependsOn?: string[]
+  covers?: string[]
+  /** Tiêu chí chấp nhận của riêng task, gắn vào prompt khi tạo */
+  acceptance?: string[]
+  writeScope?: string[]
+  model?: string
+  priority?: string
+  tags?: string[]
+}
+
+export interface GoalPlanDoc {
+  /** Planner đề xuất khi Mục tiêu chưa có tiêu chí */
+  criteria?: string[]
+  tasks: GoalPlanTask[]
+  notes?: string
+}
+
+export interface GoalPlan {
+  id: number
+  goalId: number
+  round: number
+  plannerTaskId: number
+  /** Run của Planner sinh ra bản này */
+  runId: string
+  /** Kết quả thô của Planner */
+  raw: string
+  /** Bản đã đọc được (có thể vẫn có lỗi kiểm tra) */
+  plan?: GoalPlanDoc
+  errors: string[]
+  status: 'draft' | 'approved' | 'superseded'
+  /** Bản người dùng đã duyệt (có thể đã sửa) */
+  approved?: GoalPlanDoc
+  createdAt: number
+  approvedAt?: number
+}
+
+/** FR-126: task do agent đề xuất trong lúc chạy (tool MCP `propose_tasks`), chờ người duyệt. */
+export interface GoalProposal {
+  id: number
+  goalId: number
+  /** Task đã gọi `propose_tasks` */
+  taskId: number
+  /** Lý do agent nêu */
+  reason: string
+  tasks: GoalPlanTask[]
+  status: 'pending' | 'approved' | 'rejected'
+  /** Lý do từ chối: lỗi kiểm tra (tự động) hoặc người dùng ghi */
+  rejectReason?: string
+  /** Từ chối tự động khi gửi (lỗi I1–I7, cầu chì) */
+  autoRejected?: boolean
+  createdTaskIds?: number[]
+  createdAt: number
+  decidedAt?: number
 }
 
 /**

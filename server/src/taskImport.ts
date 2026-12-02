@@ -316,7 +316,11 @@ function summary(planned: Planned[]): ImportResult {
  * POST /api/tasks/import. dryRun (mặc định): kết quả kiểm tra từng dòng.
  * Tạo thật: còn dòng lỗi thì 400 và không tạo gì; có task mức quyền Auto mà chưa xác nhận thì 400 `CONFIRM_AUTO`.
  */
-export function importTasks(body: Partial<ImportRequest> | undefined): ImportResult & { tasks: Task[] } {
+export function importTasks(
+  body: Partial<ImportRequest> | undefined,
+  /** Gọi trong cùng transaction sau khi tạo task của từng dòng (Mục tiêu gắn goal_id, mã kế hoạch: SPEC-ENGINE FR-124). */
+  decorate?: (line: number, taskId: number) => void,
+): ImportResult & { tasks: Task[] } {
   const req = validateRequest(body)
   const planned = plan(req)
   const out = summary(planned)
@@ -340,6 +344,7 @@ export function importTasks(body: Partial<ImportRequest> | undefined): ImportRes
       const deps = [...new Set([...p.depTasks, ...p.depLines.map((l) => idByLine.get(l)!)])].sort((a, b) => a - b)
       if (deps.length) taskDeps.write(p.result.taskId!, deps)
     }
+    if (decorate) for (const p of toCreate) decorate(p.row.line, p.result.taskId!)
   })
   return { ...out, created: toCreate.length, tasks: toCreate.map((p) => tasks.get(p.result.taskId!)!) }
 }

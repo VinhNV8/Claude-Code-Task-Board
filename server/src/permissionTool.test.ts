@@ -40,6 +40,9 @@ test('buildMcpConfig: server taskboard, đường dẫn tuyệt đối, env đ�
     TASKBOARD_PERMISSION_TIMEOUT_MS: '1500',
   })
   assert.equal('TASKBOARD_PERMISSION_TIMEOUT_MS' in buildMcpConfig({ taskId: 1, port: 1, token: 't' }).mcpServers.taskboard.env, false)
+  // FR-126: tool propose_tasks chỉ bật cho task thuộc Mục tiêu
+  assert.equal('TASKBOARD_PROPOSE' in buildMcpConfig({ taskId: 1, port: 1, token: 't' }).mcpServers.taskboard.env, false)
+  assert.equal((buildMcpConfig({ taskId: 1, port: 1, token: 't', propose: true }).mcpServers.taskboard.env as Record<string, string>).TASKBOARD_PROPOSE, '1')
 })
 
 test('writeMcpConfig / removeMcpConfig / cleanupMcpConfigs: ghi data/runs/<runId>.mcp.json và dọn', () => {

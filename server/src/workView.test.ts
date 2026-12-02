@@ -23,10 +23,11 @@ import type { PermissionRequest, TaskStatus } from './types.ts'
 const NOW = 1_700_000_000_000
 const H = 3600_000
 
-test('parseView: chỉ nhận 3 giá trị hợp lệ', () => {
+test('parseView: chỉ nhận 4 giá trị hợp lệ', () => {
   assert.equal(parseView('board'), 'board')
   assert.equal(parseView('ops'), 'ops')
   assert.equal(parseView('triage'), 'triage')
+  assert.equal(parseView('timeline'), 'timeline')
   assert.equal(parseView('inbox'), undefined)
   assert.equal(parseView(null), undefined)
 })
@@ -63,7 +64,8 @@ test('workShortcut: phím số, J/K, Esc; bỏ qua khi đang gõ hoặc có phí
   assert.equal(workShortcut({ key: 'j' }), 'next')
   assert.equal(workShortcut({ key: 'K' }), 'prev')
   assert.equal(workShortcut({ key: 'Escape' }), 'close')
-  assert.equal(workShortcut({ key: '4' }), null)
+  assert.equal(workShortcut({ key: '4' }), 'timeline')
+  assert.equal(workShortcut({ key: '5' }), null)
   assert.equal(workShortcut({ key: '1', targetTag: 'input' }), null)
   assert.equal(workShortcut({ key: 'j', targetTag: 'TEXTAREA' }), null)
   assert.equal(workShortcut({ key: 'j', isContentEditable: true }), null)

@@ -4,6 +4,8 @@
 //   TASKBOARD_PORT      (mặc định 3001) cổng backend trên 127.0.0.1
 //   TASKBOARD_TOKEN     token nội bộ, gửi qua header x-taskboard-token
 //   TASKBOARD_PERMISSION_TIMEOUT_MS  tổng thời gian chờ tối đa (mặc định 30 phút)
+//   TASKBOARD_PROPOSE=1  bật thêm tool `propose_tasks` (task thuộc Mục tiêu, SPEC-ENGINE FR-126):
+//     POST /api/internal/propose-tasks body {taskId, reason, tasks} → {status, message}
 //
 // Giao thức long-poll với backend:
 //   POST /api/internal/permissions  body {taskId, toolName, input, toolUseId?, requestId?}
@@ -36,6 +38,8 @@ export interface PermissionConfig {
   /** Số lần lỗi kết nối liên tiếp được phép trước khi deny. */
   maxNetworkErrors: number
   retryDelayMs: number
+  /** Bật tool `propose_tasks` (FR-126) */
+  propose?: boolean
   fetch?: typeof fetch
 }
 
@@ -52,6 +56,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): PermissionC
     requestTimeoutMs: 90_000,
     maxNetworkErrors: 3,
     retryDelayMs: 1_000,
+    propose: env.TASKBOARD_PROPOSE === '1',
   }
 }
 
@@ -141,6 +146,45 @@ export async function requestDecision(
   }
 }
 
+export interface ProposeArgs {
+  reason: string
+  tasks: Record<string, unknown>[]
+}
+
+/** Gửi đề xuất task về backend (FR-126). Không throw: lỗi trả thành câu trả lời cho agent. */
+export async function submitProposal(args: ProposeArgs, cfg: PermissionConfig, signal?: AbortSignal): Promise<string> {
+  if (!cfg.taskId) return 'Không gửi được đề xuất: thiếu TASKBOARD_TASK_ID.'
+  const doFetch = cfg.fetch ?? fetch
+  try {
+    const headers: Record<string, string> = { 'content-type': 'application/json' }
+    if (cfg.token) headers['x-taskboard-token'] = cfg.token
+    const timeout = AbortSignal.timeout(30_000)
+    const res = await doFetch(`http://127.0.0.1:${cfg.port}/api/internal/propose-tasks`, {
+      method: 'POST',
+      headers,
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      body: JSON.stringify({ taskId: cfg.taskId, reason: args.reason, tasks: args.tasks }),
+    })
+    const body = (await res.json().catch(() => ({}))) as { message?: string; error?: string }
+    if (!res.ok) return `Backend từ chối đề xuất (HTTP ${res.status})${body.error ? `: ${body.error}` : ''}`
+    return body.message ?? 'Đã gửi đề xuất.'
+  } catch (err) {
+    return `Không gửi được đề xuất tới Task Board: ${err instanceof Error ? err.message : String(err)}. Hãy ghi các việc cần làm thêm vào kết quả cuối.`
+  }
+}
+
+const proposedTask = z.object({
+  code: z.string().describe('Mã ngắn, duy nhất trong Mục tiêu, ví dụ T9'),
+  title: z.string(),
+  prompt: z.string().describe('Yêu cầu đầy đủ cho agent sẽ làm task này'),
+  dependsOn: z.array(z.string()).optional().describe('Mã task trong đề xuất, mã task đã có của Mục tiêu, hoặc #id'),
+  covers: z.array(z.string()).optional().describe('Mã tiêu chí của Mục tiêu, ví dụ C2'),
+  acceptance: z.array(z.string()).optional(),
+  writeScope: z.array(z.string()).optional(),
+  model: z.string().optional(),
+  priority: z.string().optional(),
+})
+
 export function createPermissionServer(cfg: PermissionConfig): McpServer {
   const server = new McpServer({ name: 'taskboard', version: '0.1.0' })
   server.registerTool(
@@ -158,6 +202,20 @@ export function createPermissionServer(cfg: PermissionConfig): McpServer {
       return { content: [{ type: 'text', text: JSON.stringify(result) }] }
     },
   )
+  if (cfg.propose)
+    server.registerTool(
+      'propose_tasks',
+      {
+        description:
+          'Đề xuất task mới cho Mục tiêu mà task hiện tại thuộc về, khi phát hiện việc cần làm thêm nằm ngoài phạm vi task. ' +
+          'Đề xuất được kiểm tra rồi chờ người dùng duyệt; tool trả về đã nhận hoặc bị từ chối kèm lý do. Không tự làm các task đã đề xuất.',
+        inputSchema: {
+          reason: z.string().describe('Vì sao cần các task này'),
+          tasks: z.array(proposedTask).min(1),
+        },
+      },
+      async (args, extra) => ({ content: [{ type: 'text', text: await submitProposal(args, cfg, extra.signal) }] }),
+    )
   return server
 }
 

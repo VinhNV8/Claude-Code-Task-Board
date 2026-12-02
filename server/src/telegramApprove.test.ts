@@ -13,6 +13,7 @@ import {
   permissionKeyboard,
   type ApproveDeps,
   type CallbackQuery,
+  parseCommand,
 } from './telegramApprove.ts'
 import { DEFAULT_TELEGRAM, type FetchLike } from './telegram.ts'
 import { DEFAULT_SETTINGS } from './db.ts'
@@ -337,4 +338,11 @@ test('poller: không chạy khi chưa cấu hình; refresh khởi động lại 
   assert.equal(p.isRunning(), true)
   await p.stop()
   assert.equal(p.isRunning(), false)
+})
+
+test('parseCommand: /stop_engine, kèm tên bot, bỏ qua tin thường (FR-162)', () => {
+  assert.equal(parseCommand('/stop_engine'), 'stop_engine')
+  assert.equal(parseCommand(' /Start_Engine@TaskBot ngay'), 'start_engine')
+  assert.equal(parseCommand('dừng engine'), undefined)
+  assert.equal(parseCommand(undefined), undefined)
 })

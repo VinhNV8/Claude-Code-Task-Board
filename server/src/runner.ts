@@ -22,6 +22,7 @@ import { applyEscalation, escalationPrompt, maxTierForProject } from './escalati
 import { adjustByHistory } from './modelHistoryService.ts'
 // Nạp budgetService cũng đăng ký nguồn budget cho maxTierForProject (B4) và blockedReason cho task gửi ra web.
 import { budgetWakeAt, isProjectBlocked, refreshBudgets } from './budgetService.ts'
+import { goalHold } from './engine.ts'
 import { decideBlocked, pendingDeps } from './taskDeps.ts'
 import { prepareRetry } from './retry.ts'
 import { perRunUsage, sessionBaseline } from './runCost.ts'
@@ -152,6 +153,8 @@ export function pump() {
         if (activeCount(p.id) >= projectParallel(p)) continue
         // P6 B3: project pause + vượt budget → task giữ ở Queued (blockedReason tính lúc gửi ra web).
         if (isProjectBlocked(p.id)) continue
+        // SPEC-ENGINE FR-160, FR-162: Mục tiêu tạm dừng hoặc engine dừng → task của Mục tiêu chờ trong hàng đợi.
+        if (goalHold(t)) continue
         // FR-08 (R3): còn chờ task chưa Done → để lại hàng đợi; task được chờ Done thì pump() chạy lại.
         if (pendingDeps(t).length) continue
         launcher(t)

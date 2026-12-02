@@ -156,3 +156,29 @@ test('configFromEnv đọc env và giá trị mặc định', () => {
   assert.equal(c.timeoutMs, 30 * 60_000)
   assert.equal(configFromEnv({ TASKBOARD_PORT: 'abc' }).port, 3001)
 })
+
+test('propose_tasks (FR-126): chỉ có khi TASKBOARD_PROPOSE=1, gửi đề xuất và trả lời của backend cho agent', async () => {
+  assert.equal(configFromEnv({ TASKBOARD_PROPOSE: '1' }).propose, true)
+  assert.equal(configFromEnv({}).propose, false)
+  const server = createPermissionServer(cfg({ propose: true }))
+  const client = new Client({ name: 'test', version: '0.0.0' })
+  const [ct, st] = InMemoryTransport.createLinkedPair()
+  await Promise.all([server.connect(st), client.connect(ct)])
+  try {
+    const { tools } = await client.listTools()
+    assert.deepEqual(tools.map((t) => t.name).sort(), ['approve', 'propose_tasks'])
+    calls.length = 0
+    handler = (_b, req, res) => (req.url === '/api/internal/propose-tasks' ? json(res, { status: 'pending', message: 'Đã nhận đề xuất P1' }) : json(res, {}, 404))
+    const tasks = [{ code: 'T9', title: 'Sửa lỗi', prompt: 'Sửa lỗi phát hiện khi làm T1' }]
+    const res: any = await client.callTool({ name: 'propose_tasks', arguments: { reason: 'Phát hiện lỗi', tasks } })
+    assert.equal(res.content[0].text, 'Đã nhận đề xuất P1')
+    assert.deepEqual(calls[0], { body: { taskId: 't1', reason: 'Phát hiện lỗi', tasks }, token: 'secret' })
+    // Backend lỗi: agent nhận lời giải thích thay vì lỗi giao thức
+    handler = (_b, _q, res) => json(res, { error: 'Token nội bộ không hợp lệ' }, 401)
+    const bad: any = await client.callTool({ name: 'propose_tasks', arguments: { reason: 'x', tasks } })
+    assert.match(bad.content[0].text, /HTTP 401.*Token/)
+  } finally {
+    await client.close()
+    await server.close()
+  }
+})

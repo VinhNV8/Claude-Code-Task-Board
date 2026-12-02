@@ -18,6 +18,7 @@ import {
   Search,
   Settings as SettingsIcon,
   Sun,
+  Target,
   TriangleAlert,
   X,
   XCircle,
@@ -33,6 +34,8 @@ import { fetchAuthStatus, logout } from '../lib/auth'
 import { tr } from '../lib/i18n'
 import { compactBadge, isSidebarShortcut, loadCollapsed, saveCollapsed } from '../lib/sidebar'
 import { attentionCounts } from '../lib/review'
+import { goalNeedsYou } from './GoalBits'
+import { EngineBanner, EngineToggle } from './EngineControl'
 
 // Nhãn môi trường để không nhầm tab DEV với UAT. Bản prod/mock không hiện nhãn.
 const ENV_BADGE: Record<string, { label: string; cls: string } | undefined> = {
@@ -190,6 +193,8 @@ export function Layout() {
       badge: attention,
       urgent: needsInput > 0,
     },
+    // SPEC-ENGINE P11: badge = Mục tiêu đang chờ bạn (duyệt kế hoạch, cần xử lý, nghiệm thu)
+    { to: '/goals', label: tr('Mục tiêu'), icon: <Target size={18} />, active: loc.pathname.startsWith('/goals'), badge: s.goals.filter((g) => goalNeedsYou(g, s.goalProposals)).length },
     { to: '/projects', label: 'Projects', icon: <FolderGit2 size={18} />, active: loc.pathname.startsWith('/projects') },
     { to: '/stats', label: tr('Thống kê'), icon: <ChartColumn size={18} />, active: loc.pathname.startsWith('/stats') },
     { to: '/settings', label: tr('Cài đặt'), icon: <SettingsIcon size={18} />, active: loc.pathname.startsWith('/settings') },
@@ -243,6 +248,7 @@ export function Layout() {
             </Link>
           ))}
           <div className="ml-auto flex items-center gap-1 md:ml-0 md:mt-auto md:flex-col md:items-stretch">
+            <EngineToggle collapsed={collapsed} />
             <button
               onClick={() => setDark(!dark)}
               title={collapsed ? (dark ? tr('Giao diện sáng') : tr('Giao diện tối')) : undefined}
@@ -313,6 +319,7 @@ export function Layout() {
             </div>
           </header>
           <ClaudeLimitBanner />
+          <EngineBanner />
           {(s as { connection?: string }).connection === 'offline' && (
             <div className="flex items-center gap-2 border-b border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-800 md:px-6 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-300">
               <XCircle size={16} /> {tr('Mất kết nối tới server. Đang thử kết nối lại…')}

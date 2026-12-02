@@ -6,6 +6,11 @@ import { randomUUID } from 'node:crypto'
 import type {
   Attachment,
   AgentId,
+  Goal,
+  GoalPlan,
+  GoalPlanDoc,
+  GoalProposal,
+  GoalStatus,
   LogEvent,
   LogEventInput,
   PlanMode,
@@ -289,6 +294,76 @@ CREATE TABLE IF NOT EXISTS schedule_runs (
 CREATE INDEX IF NOT EXISTS idx_schedule_runs_schedule ON schedule_runs(schedule_id);
 `)
 
+// SPEC-ENGINE P11: Mục tiêu và bản kế hoạch của Planner. Xoá Mục tiêu thì task vẫn còn (goal_id = NULL).
+db.exec(`
+CREATE TABLE IF NOT EXISTS goals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  idea TEXT NOT NULL,
+  criteria TEXT NOT NULL DEFAULT '[]',
+  autonomy TEXT NOT NULL DEFAULT 'L1',
+  status TEXT NOT NULL,
+  status_reason TEXT,
+  budget_usd REAL,
+  max_tasks INTEGER NOT NULL DEFAULT 20,
+  planner_model TEXT,
+  round INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS goal_plans (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  goal_id INTEGER NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+  round INTEGER NOT NULL,
+  planner_task_id INTEGER NOT NULL,
+  run_id TEXT NOT NULL UNIQUE,
+  raw TEXT NOT NULL,
+  plan TEXT,
+  errors TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'draft',
+  approved TEXT,
+  created_at INTEGER NOT NULL,
+  approved_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_goal_plans_goal ON goal_plans(goal_id);
+CREATE TABLE IF NOT EXISTS goal_proposals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  goal_id INTEGER NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+  task_id INTEGER NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  tasks TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  reject_reason TEXT,
+  auto_rejected INTEGER NOT NULL DEFAULT 0,
+  created_task_ids TEXT,
+  created_at INTEGER NOT NULL,
+  decided_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_goal_proposals_goal ON goal_proposals(goal_id);
+`)
+{
+  const cols = db.prepare('PRAGMA table_info(tasks)').all() as { name: string }[]
+  for (const [col, type] of [
+    ['goal_id', 'INTEGER REFERENCES goals(id) ON DELETE SET NULL'],
+    ['goal_role', 'TEXT'],
+    ['goal_round', 'INTEGER'],
+    ['plan_code', 'TEXT'],
+    ['covers', 'TEXT'],
+    ['parent_task_id', 'INTEGER'],
+  ] as const)
+    if (!cols.some((c) => c.name === col)) db.exec(`ALTER TABLE tasks ADD COLUMN ${col} ${type}`)
+  // P12-05 (FR-160, FR-162): tạm dừng Mục tiêu
+  const gcols = db.prepare('PRAGMA table_info(goals)').all() as { name: string }[]
+  for (const [col, type] of [
+    ['paused_by', 'TEXT'],
+    ['paused_from', 'TEXT'],
+    ['resumed_at', 'INTEGER'],
+  ] as const)
+    if (!gcols.some((c) => c.name === col)) db.exec(`ALTER TABLE goals ADD COLUMN ${col} ${type}`)
+  db.exec('CREATE INDEX IF NOT EXISTS idx_tasks_goal ON tasks(goal_id)')
+}
+
 // ---------------------------------------------------------------- mapping
 
 type Row = Record<string, unknown>
@@ -363,6 +438,12 @@ const toTask = (r: Row): Task => ({
   planPhase: planPhaseOf(r.plan_phase),
   approvedPlan: opt(r.approved_plan),
   dependsOn: optList(depsOf(r.id as number)),
+  goalId: (r.goal_id as number | null) ?? undefined,
+  goalRole: r.goal_role === 'planner' || r.goal_role === 'worker' ? r.goal_role : undefined,
+  goalRound: (r.goal_round as number | null) ?? undefined,
+  planCode: (r.plan_code as string | null) || undefined,
+  covers: optList(r.covers ? (JSON.parse(r.covers as string) as string[]) : []),
+  parentTaskId: (r.parent_task_id as number | null) ?? undefined,
 })
 
 const optList = <T,>(l: T[]) => (l.length ? l : undefined)
@@ -514,6 +595,12 @@ const TASK_COLS: Record<string, string> = {
   planMode: 'plan_mode',
   planPhase: 'plan_phase',
   approvedPlan: 'approved_plan',
+  goalId: 'goal_id',
+  goalRole: 'goal_role',
+  goalRound: 'goal_round',
+  planCode: 'plan_code',
+  covers: 'covers',
+  parentTaskId: 'parent_task_id',
 }
 
 /** Cột NOT NULL kiểu cờ: `null`/`false` lưu thành 0. */
@@ -565,7 +652,7 @@ export const tasks = {
       if (!col) continue
       sets.push(`${col} = ?`)
       if (FLAG_COLS.has(k)) vals.push(v ? 1 : 0)
-      else if (k === 'writeScope' || k === 'foreignFiles' || k === 'attachments') vals.push(Array.isArray(v) && v.length ? JSON.stringify(v) : null)
+      else if (k === 'writeScope' || k === 'foreignFiles' || k === 'attachments' || k === 'covers') vals.push(Array.isArray(v) && v.length ? JSON.stringify(v) : null)
       else if (k === 'planMode') vals.push(v === 'first' || v === 'only' ? v : 'none') // cột NOT NULL
       else vals.push(k === 'tags' ? JSON.stringify(v) : v === undefined ? null : (v as string | number | null))
     }
@@ -575,6 +662,190 @@ export const tasks = {
     return tasks.get(id)
   },
   remove: (id: number) => db.prepare('DELETE FROM tasks WHERE id = ?').run(id),
+  byGoal: (goalId: number) => (db.prepare('SELECT * FROM tasks WHERE goal_id = ? ORDER BY id').all(goalId) as Row[]).map(toTask),
+}
+
+// ---------------------------------------------------------------- Mục tiêu (SPEC-ENGINE P11)
+
+const jsonList = (v: unknown): string[] => {
+  if (typeof v !== 'string' || !v) return []
+  try {
+    const x = JSON.parse(v)
+    return Array.isArray(x) ? x.filter((s): s is string => typeof s === 'string') : []
+  } catch {
+    return []
+  }
+}
+const jsonDoc = (v: unknown): GoalPlanDoc | undefined => {
+  if (typeof v !== 'string' || !v) return undefined
+  try {
+    return JSON.parse(v) as GoalPlanDoc
+  } catch {
+    return undefined
+  }
+}
+
+const toGoal = (r: Row): Goal => ({
+  id: r.id as number,
+  projectId: r.project_id as string,
+  title: r.title as string,
+  idea: r.idea as string,
+  criteria: jsonList(r.criteria),
+  autonomy: r.autonomy === 'L2' || r.autonomy === 'L3' ? r.autonomy : 'L1',
+  status: r.status as GoalStatus,
+  statusReason: opt(r.status_reason),
+  budgetUsd: (r.budget_usd as number | null) ?? undefined,
+  maxTasks: r.max_tasks as number,
+  plannerModel: (r.planner_model as string | null) || undefined,
+  round: r.round as number,
+  pausedBy: r.paused_by === 'user' || r.paused_by === 'fuse' || r.paused_by === 'engine' ? r.paused_by : undefined,
+  pausedFrom: (r.paused_from as GoalStatus | null) || undefined,
+  resumedAt: opt(r.resumed_at),
+  createdAt: r.created_at as number,
+  updatedAt: r.updated_at as number,
+})
+
+const GOAL_COLS: Record<string, string> = {
+  title: 'title',
+  idea: 'idea',
+  criteria: 'criteria',
+  autonomy: 'autonomy',
+  status: 'status',
+  statusReason: 'status_reason',
+  budgetUsd: 'budget_usd',
+  maxTasks: 'max_tasks',
+  plannerModel: 'planner_model',
+  round: 'round',
+  pausedBy: 'paused_by',
+  pausedFrom: 'paused_from',
+  resumedAt: 'resumed_at',
+}
+
+export const goals = {
+  all: () => (db.prepare('SELECT * FROM goals ORDER BY id DESC').all() as Row[]).map(toGoal),
+  get: (id: number) => {
+    const r = db.prepare('SELECT * FROM goals WHERE id = ?').get(id) as Row | undefined
+    return r && toGoal(r)
+  },
+  create: (g: Pick<Goal, 'projectId' | 'title' | 'idea' | 'criteria' | 'autonomy' | 'status' | 'maxTasks'> & Partial<Pick<Goal, 'budgetUsd' | 'plannerModel'>>) => {
+    const now = Date.now()
+    const r = db
+      .prepare(
+        `INSERT INTO goals (project_id, title, idea, criteria, autonomy, status, budget_usd, max_tasks, planner_model, round, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+      )
+      .run(g.projectId, g.title, g.idea, JSON.stringify(g.criteria), g.autonomy, g.status, g.budgetUsd ?? null, g.maxTasks, g.plannerModel || null, now, now)
+    return goals.get(Number(r.lastInsertRowid))!
+  },
+  /** Cập nhật một phần. Giá trị `null` xoá cột (cột cho phép NULL). */
+  patch: (id: number, patch: Partial<Record<keyof typeof GOAL_COLS, unknown>>) => {
+    const sets: string[] = []
+    const vals: (string | number | null)[] = []
+    for (const [k, v] of Object.entries(patch)) {
+      const col = GOAL_COLS[k]
+      if (!col) continue
+      sets.push(`${col} = ?`)
+      vals.push(k === 'criteria' ? JSON.stringify(v ?? []) : v === undefined ? null : (v as string | number | null))
+    }
+    sets.push('updated_at = ?')
+    vals.push(Date.now())
+    db.prepare(`UPDATE goals SET ${sets.join(', ')} WHERE id = ?`).run(...vals, id)
+    return goals.get(id)
+  },
+  remove: (id: number) => db.prepare('DELETE FROM goals WHERE id = ?').run(id),
+}
+
+const toGoalPlan = (r: Row): GoalPlan => ({
+  id: r.id as number,
+  goalId: r.goal_id as number,
+  round: r.round as number,
+  plannerTaskId: r.planner_task_id as number,
+  runId: r.run_id as string,
+  raw: r.raw as string,
+  plan: jsonDoc(r.plan),
+  errors: jsonList(r.errors),
+  status: r.status === 'approved' || r.status === 'superseded' ? r.status : 'draft',
+  approved: jsonDoc(r.approved),
+  createdAt: r.created_at as number,
+  approvedAt: opt(r.approved_at),
+})
+
+export const goalPlans = {
+  all: () => (db.prepare('SELECT * FROM goal_plans ORDER BY id').all() as Row[]).map(toGoalPlan),
+  get: (id: number) => {
+    const r = db.prepare('SELECT * FROM goal_plans WHERE id = ?').get(id) as Row | undefined
+    return r && toGoalPlan(r)
+  },
+  byGoal: (goalId: number) => (db.prepare('SELECT * FROM goal_plans WHERE goal_id = ? ORDER BY id').all(goalId) as Row[]).map(toGoalPlan),
+  byRun: (runId: string) => {
+    const r = db.prepare('SELECT * FROM goal_plans WHERE run_id = ?').get(runId) as Row | undefined
+    return r && toGoalPlan(r)
+  },
+  /** Bản mới của vòng thay cho các bản nháp cũ cùng vòng (đánh dấu superseded). */
+  add: (p: Pick<GoalPlan, 'goalId' | 'round' | 'plannerTaskId' | 'runId' | 'raw' | 'plan' | 'errors'>) => {
+    db.prepare("UPDATE goal_plans SET status = 'superseded' WHERE goal_id = ? AND round = ? AND status = 'draft'").run(p.goalId, p.round)
+    const r = db
+      .prepare('INSERT INTO goal_plans (goal_id, round, planner_task_id, run_id, raw, plan, errors, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(p.goalId, p.round, p.plannerTaskId, p.runId, p.raw, p.plan ? JSON.stringify(p.plan) : null, JSON.stringify(p.errors), Date.now())
+    return goalPlans.get(Number(r.lastInsertRowid))!
+  },
+  approve: (id: number, approved: GoalPlanDoc) => {
+    db.prepare("UPDATE goal_plans SET status = 'approved', approved = ?, approved_at = ? WHERE id = ?").run(JSON.stringify(approved), Date.now(), id)
+    return goalPlans.get(id)!
+  },
+}
+
+const toGoalProposal = (r: Row): GoalProposal => ({
+  id: r.id as number,
+  goalId: r.goal_id as number,
+  taskId: r.task_id as number,
+  reason: r.reason as string,
+  tasks: jsonDoc(r.tasks)?.tasks ?? [],
+  status: r.status === 'approved' || r.status === 'rejected' ? r.status : 'pending',
+  rejectReason: opt(r.reject_reason),
+  autoRejected: r.auto_rejected ? true : undefined,
+  createdTaskIds: r.created_task_ids ? (JSON.parse(r.created_task_ids as string) as number[]) : undefined,
+  createdAt: r.created_at as number,
+  decidedAt: opt(r.decided_at),
+})
+
+/** FR-126: đề xuất task từ agent. */
+export const goalProposals = {
+  all: () => (db.prepare('SELECT * FROM goal_proposals ORDER BY id').all() as Row[]).map(toGoalProposal),
+  get: (id: number) => {
+    const r = db.prepare('SELECT * FROM goal_proposals WHERE id = ?').get(id) as Row | undefined
+    return r && toGoalProposal(r)
+  },
+  byGoal: (goalId: number) => (db.prepare('SELECT * FROM goal_proposals WHERE goal_id = ? ORDER BY id').all(goalId) as Row[]).map(toGoalProposal),
+  add: (p: Pick<GoalProposal, 'goalId' | 'taskId' | 'reason' | 'tasks'> & { rejectReason?: string }) => {
+    const now = Date.now()
+    const r = db
+      .prepare(
+        'INSERT INTO goal_proposals (goal_id, task_id, reason, tasks, status, reject_reason, auto_rejected, created_at, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      )
+      .run(
+        p.goalId,
+        p.taskId,
+        p.reason,
+        JSON.stringify({ tasks: p.tasks }),
+        p.rejectReason ? 'rejected' : 'pending',
+        p.rejectReason ?? null,
+        p.rejectReason ? 1 : 0,
+        now,
+        p.rejectReason ? now : null,
+      )
+    return goalProposals.get(Number(r.lastInsertRowid))!
+  },
+  decide: (id: number, d: { status: 'approved' | 'rejected'; rejectReason?: string; createdTaskIds?: number[] }) => {
+    db.prepare('UPDATE goal_proposals SET status = ?, reject_reason = ?, created_task_ids = ?, decided_at = ? WHERE id = ?').run(
+      d.status,
+      d.rejectReason ?? null,
+      d.createdTaskIds ? JSON.stringify(d.createdTaskIds) : null,
+      Date.now(),
+      id,
+    )
+    return goalProposals.get(id)!
+  },
 }
 
 // ---------------------------------------------------------------- runs & events

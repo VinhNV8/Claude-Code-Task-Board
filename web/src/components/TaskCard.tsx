@@ -9,6 +9,7 @@ import { queueTask, resumeTask, retryTask, useStore } from '../store/store'
 import { unmetDeps } from '../lib/deps'
 import { useNow } from './ui'
 import { ModelBadge, latestRun } from './ModelInfo'
+import { GoalChip } from './GoalBits'
 import { LOCALE, tr } from '../lib/i18n'
 
 export function TaskCard({
@@ -94,6 +95,12 @@ export function TaskCard({
         {task.priority !== 'normal' && <span className={`ml-auto shrink-0 font-medium ${pr.cls}`}>{pr.label}</span>}
       </div>
       <p className="line-clamp-2 text-sm font-medium text-slate-800 dark:text-slate-100">{task.title}</p>
+
+      {task.goalId !== undefined && (
+        <div className="mt-2 flex">
+          <GoalChip task={task} />
+        </div>
+      )}
 
       {waitingOn.length > 0 && (
         <div

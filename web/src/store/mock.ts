@@ -12,6 +12,10 @@ import type {
   Answers,
   DemoFlags,
   FileDiff,
+  Goal,
+  GoalPlan,
+  GoalProposal,
+  GoalPlanDoc,
   MergeCheck,
   LogEvent,
   LogEventInput,
@@ -67,6 +71,11 @@ export interface State {
   testOutputs: Record<number, TestOutput>
   claudeLimit: ClaudeLimit | null
   agents: AgentInfo[]
+  /** Mục tiêu (SPEC-ENGINE P11): prototype không có backend nên luôn rỗng */
+  goals: Goal[]
+  goalPlans: GoalPlan[]
+  goalProposals: GoalProposal[]
+  engine: { stoppedAt?: number }
   toasts: Toast[]
   settings: Settings
   demo: DemoFlags
@@ -98,6 +107,10 @@ function initialState(empty = false): State {
     testOutputs: {},
     claudeLimit: null,
     agents: MOCK_AGENTS,
+    goals: [],
+    goalPlans: [],
+    goalProposals: [],
+    engine: {},
     toasts: [],
     settings: defaultSettings,
     demo: defaultDemo,
@@ -589,6 +602,34 @@ export async function deleteAttachment(taskId: number, name: string) {
  * FR-01a, bản giả lập: kiểm tra rút gọn (tiêu đề, mô tả, project, ưu tiên, mức quyền, trùng tiêu đề, mã phụ thuộc trong file).
  * Quy tắc đầy đủ ở server/src/taskImport.ts.
  */
+// ------------------------------------------------------------ Mục tiêu (SPEC-ENGINE P11): cần Planner chạy thật, prototype chỉ báo
+
+const goalsUnavailable = () => {
+  toast({ kind: 'info', title: 'Mục tiêu cần backend thật', body: 'Chạy npm run dev để dùng Planner.' })
+  return undefined
+}
+export type GoalInput = { projectId: string; title: string; idea: string; criteria: string[]; budgetUsd?: number; maxTasks?: number; plannerModel?: string }
+export type GoalPlanCheck = { plan: GoalPlanDoc; criteria: string[]; errors: string[]; rows: ImportResult['rows']; uncovered: string[] }
+export const createGoal = async (_input: GoalInput): Promise<Goal | undefined> => goalsUnavailable()
+export const checkGoalPlan = async (_goalId: number, _plan?: GoalPlanDoc): Promise<GoalPlanCheck> => {
+  throw new Error('Mục tiêu cần backend thật')
+}
+export const approveGoalPlan = async (_goalId: number, _body: { plan?: GoalPlanDoc; run: boolean; confirmAuto?: boolean }): Promise<{ goal: Goal; plan: GoalPlan; tasks: Task[] }> => {
+  throw new Error('Mục tiêu cần backend thật')
+}
+export const feedbackGoalPlan = async (_goalId: number, _feedback: string) => goalsUnavailable()
+export const cancelGoal = async (_goalId: number) => goalsUnavailable()
+export const acceptGoal = async (_goalId: number) => goalsUnavailable()
+export const approveGoalProposal = async (_id: number, _body: { run: boolean; confirmAuto?: boolean }): Promise<{ proposal: GoalProposal; tasks: Task[]; goal: Goal }> => {
+  throw new Error('Mục tiêu cần backend thật')
+}
+export const rejectGoalProposal = async (_id: number, _reason?: string) => goalsUnavailable()
+export const pauseGoal = async (_goalId: number) => goalsUnavailable()
+export const resumeGoal = async (_goalId: number, _budgetUsd?: number): Promise<Goal> => {
+  throw new Error('Mục tiêu cần backend thật')
+}
+export const setEngine = async (_stop: boolean) => goalsUnavailable()
+
 export async function importTasks(req: ImportRequest): Promise<ImportResult & { tasks: Task[] }> {
   const fallback = state.projects.find((p) => p.id === req.projectId)
   if (!fallback) throw Object.assign(new Error('Project không hợp lệ'), { code: undefined })

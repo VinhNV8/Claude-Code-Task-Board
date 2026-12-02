@@ -1,17 +1,18 @@
-// Logic thuần cho trang Công việc với 3 cách xem (Bảng / Điều phối / Phân luồng) và khung chi tiết task.
+// Logic thuần cho trang Công việc với 4 cách xem (Bảng / Điều phối / Phân luồng / Tiến trình) và khung chi tiết task.
 // Không phụ thuộc React/DOM để test được (server/src/workView.test.ts).
 import type { PermissionRequest, Task, TaskStatus } from '../types.ts'
 import { fold } from './taskFilter.ts'
 import { tr } from './i18n.ts'
 
-export type WorkView = 'board' | 'ops' | 'triage'
+export type WorkView = 'board' | 'ops' | 'triage' | 'timeline'
 
-export const WORK_VIEWS: WorkView[] = ['board', 'ops', 'triage']
+export const WORK_VIEWS: WorkView[] = ['board', 'ops', 'triage', 'timeline']
 
 export const VIEW_META: Record<WorkView, { label: string; key: string; hint: string }> = {
   board: { label: tr('Bảng'), key: '1', hint: tr('Lên kế hoạch, kéo thả task giữa các cột') },
   ops: { label: tr('Điều phối'), key: '2', hint: tr('Việc cần bạn, agent đang chạy và pipeline') },
   triage: { label: tr('Phân luồng'), key: '3', hint: tr('Danh sách bên trái, chi tiết bên phải, J/K để chuyển task') },
+  timeline: { label: tr('Tiến trình'), key: '4', hint: tr('Biểu đồ Gantt: task nào chờ task nào, task nào chạy song song') },
 }
 
 /** Khoá localStorage nhớ cách xem gần nhất. */

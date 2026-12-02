@@ -83,6 +83,20 @@ Trạng thái ✅ đối chiếu với code ngày 2026-11-21 (các task P2–P7 
 | **P10: Đề xuất 2026-11** ([FEATURE-PROPOSAL-2026-11.md](FEATURE-PROPOSAL-2026-11.md)) | | | | |
 | P10-01 | ✅ F2: Nhân bản task, chạy lại với prompt đã sửa | high | — | F2 |
 | P10-02 | ✅ F1: Đính kèm tài liệu và ảnh vào task | high | — | F1 |
+| **P11: Mục tiêu và Planner** ([SPEC-ENGINE.md](SPEC-ENGINE.md)) | | | | |
+| P11-00 | ✅ View Tiến trình (Gantt): phụ thuộc, chạy song song, theo slot | high | — | §11 |
+| P11-01 | Spike E-S1 (JSON của Planner qua CLI), E-S2 (`propose_tasks` qua MCP) | high | — | §6 |
+| P11-02 | ✅ Bảng `goals`, `goal_plans`, cột Mục tiêu của task, API | high | — | FR-120, FR-127 |
+| P11-03 | ✅ Planner, đọc bản kế hoạch, tự góp ý khi JSON hỏng | high | P11-02 | FR-121, FR-122 |
+| P11-04 | ✅ Màn duyệt kế hoạch, trang Mục tiêu, nhãn trên thẻ, lọc `?goal=` | high | P11-03 | FR-123..125 |
+| P11-05 | ✅ Tool MCP `propose_tasks`, màn duyệt đề xuất (L1, chỉ Claude; chưa qua spike E-S2) | normal | P11-01 | FR-126 |
+| P11-06 | ✅ Nhóm Mục tiêu trong panel Bộ lọc của Bảng | low | P11-04 | FR-125 |
+| **P12: Vòng lặp tự chạy** ([SPEC-ENGINE.md](SPEC-ENGINE.md)) | | | | |
+| P12-01 | Spike E-S3 (conflict khi tự merge), E-S4 (chi phí Reviewer) | high | P11 | §6 |
+| P12-02 | Nhánh `goal/<id>`, tự merge | high | P12-01 | FR-131 |
+| P12-03 | Cổng kiểm chứng, Reviewer, tự Request changes | high | P12-02 | FR-132..134 |
+| P12-04 | Evaluator, vòng lập lại kế hoạch, nghiệm thu có merge | high | P12-03 | FR-135..137 |
+| P12-05 | ✅ (bản 1) Tạm dừng/Tiếp tục, cầu chì ①②⑤, Dừng engine (web + Telegram), thông báo. Còn FR-161, FR-163 | high | — | FR-138, FR-160..164 |
 
 ## Việc của bạn (không giao cho Claude)
 - [x] **Điểm duyệt #1** (đạt 2026-11-18): bấm thử giao diện P1 trên trình duyệt (PLAN, mục "Kết quả kiểm thử P1").

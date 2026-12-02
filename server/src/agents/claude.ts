@@ -7,13 +7,14 @@ import { DATA_DIR, claudeApiKey, settings } from '../db.ts'
 import { authFailureHint, resolveCredentials } from '../claudeAuth.ts'
 import { StreamParser, type ResultInfo } from '../stream.ts'
 import { INTERNAL_TOKEN, PORT } from '../config.ts'
-import { buildClaudeArgs, permissionToolEnabled, removeMcpConfig, writeMcpConfig } from '../permissionTool.ts'
+import { PROPOSE_TOOL, buildClaudeArgs, permissionToolEnabled, removeMcpConfig, writeMcpConfig } from '../permissionTool.ts'
 import { removeHookSettings, writeHookSettings } from '../hookSettings.ts'
 import { detectRateLimit } from '../rateLimit.ts'
 import { buildClaudeLimit, clearClaudeLimit, setClaudeLimit } from '../claudeLimit.ts'
 import { fallbackModelFor } from '../model.ts'
 import { runBudgetCap } from '../budgetService.ts'
 import { BLOCKED_BY_INSTRUCTION } from '../../../web/src/lib/deps.ts'
+import { PROPOSE_INSTRUCTION } from '../../../web/src/lib/goal.ts'
 import type { AgentAdapter, PreparedRun, RunInput } from './types.ts'
 
 /** Xoá các file cấu hình tạm của một run (MCP config, settings hooks). */
@@ -41,6 +42,8 @@ function prepare(o: RunInput): PreparedRun {
 
   // P3 (PLAN 3.2): file MCP config tạm cho permission prompt tool; tắt bằng TASKBOARD_PERMISSION_TOOL=off.
   let mcpConfig: string | undefined
+  // SPEC-ENGINE FR-126: task worker của Mục tiêu được đề xuất task qua `propose_tasks` (cần MCP server).
+  const propose = permissionToolEnabled() && task.goalRole === 'worker' && !!task.goalId
   if (permissionToolEnabled()) {
     try {
       mcpConfig = writeMcpConfig(runLogDir, o.runId, {
@@ -50,6 +53,7 @@ function prepare(o: RunInput): PreparedRun {
         // Dài hơn hạn của backend (permissionTimeoutMin) để backend luôn là nơi quyết định timeout;
         // tối thiểu 24 giờ để việc tăng permissionTimeoutMin giữa chừng không bị MCP cắt sớm.
         timeoutMs: Math.max(settings.get().permissionTimeoutMin * 60_000 + 5 * 60_000, 24 * 60 * 60_000),
+        propose,
       })
     } catch (err) {
       return { ok: false, error: `Không ghi được cấu hình MCP xin quyền: ${(err as Error).message}` }
@@ -74,13 +78,13 @@ function prepare(o: RunInput): PreparedRun {
     sessionId,
     resume,
     permissionMode: task.permissionMode,
-    allowedTools: project.allowedTools,
+    allowedTools: propose ? [...project.allowedTools, PROPOSE_TOOL] : project.allowedTools,
     mcpConfigPath: mcpConfig,
     settingsPath: hookSettings,
     model: o.model,
     fallbackModel: fallbackModelFor(o.model),
     maxBudgetUsd,
-    appendSystemPrompt: BLOCKED_BY_INSTRUCTION,
+    appendSystemPrompt: propose ? `${BLOCKED_BY_INSTRUCTION} ${PROPOSE_INSTRUCTION}` : BLOCKED_BY_INSTRUCTION,
     writeScoped: !!task.writeScope?.length,
     addDirs: task.attachments?.length ? [attachmentDir(task.id)] : undefined,
   })

@@ -43,6 +43,16 @@ interface PanelProps {
   mobileOpen: boolean
   /** Mở form thêm project ngay tại Bảng công việc */
   onAddProject: () => void
+  /** SPEC-ENGINE P11 (FR-125): Mục tiêu có task trên bảng hoặc đang chạy, chọn một (tham số `?goal=`) */
+  goals?: GoalFacet[]
+  goalId?: number
+  onGoalChange?: (id: number | undefined) => void
+}
+
+export interface GoalFacet {
+  id: number
+  title: string
+  count: number
 }
 
 type BodyProps = Omit<PanelProps, 'collapsed' | 'onCollapsedChange' | 'mobileOpen'>
@@ -121,7 +131,7 @@ function MobilePanel(props: BodyProps) {
   )
 }
 
-function PanelBody({ filter, onChange, projects, tags, counts, attention, onAddProject }: BodyProps) {
+function PanelBody({ filter, onChange, projects, tags, counts, attention, onAddProject, goals = [], goalId, onGoalChange }: BodyProps) {
   const [pq, setPq] = useState('')
   const [tq, setTq] = useState('')
   const shownProjects = pq ? projects.filter((p) => fold(p.name).includes(fold(pq))) : projects
@@ -175,6 +185,23 @@ function PanelBody({ filter, onChange, projects, tags, counts, attention, onAddP
           />
         ))}
       </Section>
+
+      {goals.length > 0 && onGoalChange && (
+        <Section title={tr('Mục tiêu')} selected={goalId !== undefined ? 1 : 0} onClear={() => onGoalChange(undefined)}>
+          <div className="max-h-56 overflow-y-auto">
+            {goals.map((g) => (
+              <FacetRow
+                key={g.id}
+                label={`G${g.id} ${g.title}`}
+                title={g.title}
+                on={goalId === g.id}
+                count={g.count}
+                onToggle={() => onGoalChange(goalId === g.id ? undefined : g.id)}
+              />
+            ))}
+          </div>
+        </Section>
+      )}
 
       {tags.length > 0 && (
         <Section title={tr('Tag (cần có đủ)')} selected={filter.tags.length} onClear={() => onChange({ ...filter, tags: [] })}>

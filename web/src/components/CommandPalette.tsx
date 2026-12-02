@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { ChartColumn, FileUp, FolderGit2, KanbanSquare, Plus, Radar, Rows3, Search, Settings as SettingsIcon } from 'lucide-react'
+import { ChartColumn, FileUp, FolderGit2, GanttChart, KanbanSquare, Plus, Radar, Rows3, Search, Settings as SettingsIcon } from 'lucide-react'
 import { useStore } from '../store/store'
 import { StatusGlyph } from './ui'
 import { fold } from '../lib/taskFilter'
@@ -61,6 +61,7 @@ export function CommandPalette({
       { id: 'v-board', label: tr('Xem dạng Bảng'), hint: '1', icon: <KanbanSquare size={16} />, run: () => goWork({ view: 'board' }) },
       { id: 'v-ops', label: tr('Xem Điều phối · Cần bạn'), hint: '2', icon: <Radar size={16} />, run: () => goWork({ view: 'ops' }) },
       { id: 'v-triage', label: tr('Xem Phân luồng'), hint: '3', icon: <Rows3 size={16} />, run: () => goWork({ view: 'triage' }) },
+      { id: 'v-timeline', label: tr('Xem Tiến trình (Gantt)'), hint: '4', icon: <GanttChart size={16} />, run: () => goWork({ view: 'timeline' }) },
       { id: 'projects', label: tr('Mở Projects'), icon: <FolderGit2 size={16} />, run: () => navigate('/projects') },
       { id: 'stats', label: tr('Mở Thống kê'), icon: <ChartColumn size={16} />, run: () => navigate('/stats') },
       { id: 'settings', label: tr('Mở Cài đặt'), icon: <SettingsIcon size={16} />, run: () => navigate('/settings') },

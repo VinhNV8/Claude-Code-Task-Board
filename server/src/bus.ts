@@ -1,7 +1,7 @@
 // Kênh sự kiện nội bộ: mọi thay đổi trạng thái đều phát ra đây, WebSocket đẩy xuống giao diện.
 import { EventEmitter } from 'node:events'
 import type { ClaudeLimit } from '../../web/src/lib/claudeLimit.ts'
-import type { AgentId, FileDiff, LogEvent, PermissionRequest, Project, ProjectBudget, PromptTemplate, ReviewAction, RuleSuggestion, Run, Schedule, ScheduleRun, Settings, Task, TestRun } from './types.ts'
+import type { AgentId, FileDiff, Goal, GoalPlan, GoalProposal, LogEvent, PermissionRequest, Project, ProjectBudget, PromptTemplate, ReviewAction, RuleSuggestion, Run, Schedule, ScheduleRun, Settings, Task, TestRun } from './types.ts'
 
 export type ServerMessage =
   | { type: 'task'; task: Task }
@@ -36,6 +36,12 @@ export type ServerMessage =
   | { type: 'claude_limit'; limit: ClaudeLimit | null }
   // FR-99: task chuyển sang agent dự phòng vì agent đang dùng hết hạn mức (Telegram gom theo đợt). until = giờ agent cũ có lượt lại
   | { type: 'agent_failover'; taskId: number; from: AgentId; to: AgentId; until?: number }
+  // SPEC-ENGINE P11: Mục tiêu và bản kế hoạch của Planner
+  | { type: 'goal'; goal: Goal }
+  | { type: 'goal_plan'; plan: GoalPlan }
+  | { type: 'goal_proposal'; proposal: GoalProposal }
+  /** FR-162: Dừng engine (stoppedAt) hoặc bật lại (undefined) */
+  | { type: 'engine'; stoppedAt?: number }
 
 export const bus = new EventEmitter()
 bus.setMaxListeners(100)

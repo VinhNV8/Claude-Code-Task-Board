@@ -1,5 +1,6 @@
 // P6-01: tính budget tháng của từng project từ DB, cảnh báo (B2), chặn hàng đợi (B3), trần model (B4).
 // Kết quả được cache; tính lại khi run kết thúc, project/task thay đổi, hoặc sang tháng mới.
+import { goalHold } from './engine.ts'
 import { broadcast, setTaskDecorator } from './bus.ts'
 import { kv, projects, runs, settings, tasks, telegramToken } from './db.ts'
 import {
@@ -76,8 +77,9 @@ export function isProjectBlocked(projectId: string): boolean {
 }
 
 /** Lý do chặn task (chỉ áp dụng task Queued), undefined nếu không bị chặn. */
-export function blockedReasonFor(t: Pick<Task, 'status' | 'projectId'>): string | undefined {
-  return t.status === 'queued' && isProjectBlocked(t.projectId) ? BUDGET_BLOCK_REASON : undefined
+export function blockedReasonFor(t: Pick<Task, 'status' | 'projectId' | 'goalId'>): string | undefined {
+  if (t.status !== 'queued') return undefined
+  return isProjectBlocked(t.projectId) ? BUDGET_BLOCK_REASON : goalHold(t)
 }
 
 /** Gắn `blockedReason` vào task trả qua API/WebSocket. */

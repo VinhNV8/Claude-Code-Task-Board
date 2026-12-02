@@ -19,6 +19,7 @@ import { awaitingPlanApproval } from '../../web/src/lib/planMode.ts'
 import type { PendingPlan } from './telegramApprove.ts'
 import { createTelegramNotifier, sendTelegram, type FetchLike } from './telegram.ts'
 import { AGENT_NAMES, effectiveAgent } from '../../web/src/lib/agent.ts'
+import { engineState, startEngine, stopEngine } from './goals.ts'
 import { activeConfig, createTelegramApprover, createTelegramPoller } from './telegramApprove.ts'
 import { answerQuestion, decidePermission, listPermissions } from './permissions.ts'
 import { PORT, PROD } from './config.ts'
@@ -127,6 +128,19 @@ const poller = createTelegramPoller({
   getOffset: () => Number(kv.get('telegramOffset')) || 0,
   setOffset: (o) => kv.set('telegramOffset', String(o)),
   onCallback: approver.handleCallback,
+  // SPEC-ENGINE FR-162: /stop_engine, /start_engine
+  onCommand: async (command, _msg, cfg) => {
+    const reply = (text: string) => sendTelegram(cfg, text)
+    if (command === 'stop_engine') {
+      stopEngine() // tự gửi tin xác nhận
+    } else if (command === 'start_engine') {
+      startEngine()
+      await reply('▶️ Đã bật lại engine. Mục tiêu bị dừng vì engine được tiếp tục (trừ Mục tiêu chạm cầu chì).')
+    } else if (command === 'engine') {
+      const s = engineState()
+      await reply(s.stoppedAt ? `⏹️ Engine đang dừng từ ${new Date(s.stoppedAt).toLocaleString('vi-VN')}. Gửi /start_engine để bật lại.` : '▶️ Engine đang chạy. Gửi /stop_engine để dừng.')
+    }
+  },
   log: (msg) => app.log.warn(msg),
 })
 bus.on('message', (m: ServerMessage) => {
